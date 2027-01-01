@@ -17,8 +17,8 @@ PROVIDER_WRITE_BLOCK_STATUS = "rejected_provider_write_guard"
 GUARDED_MESSAGE_CONTEXT_KEYS = ("sales_followup", "event_campaign", "booking_reminder", "booking_notice", "program_lesson", "program_customer_reply", "event_participant_room")
 def validate_delivery_context(store, programs, tenant, business, provider, payload, completion, kinds):
     """Revalidate the same domain owners at admission and again before provider I/O."""
-    from application.business_flows.bookings import validate_approved_reminder
     from application.business_flows.event_consent import validate_approved_campaign
+    from application.business_flows.event_notifications import validate_approved_reminder
     from application.business_flows.event_owner_flow import validate_approved_participant_room
     from application.business_flows.followup_execution import validate_approved_followup
     from application.commerce.phase18_program_lesson_delivery import (

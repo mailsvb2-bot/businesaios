@@ -245,3 +245,47 @@ def test_customer_business_facts_propagate_metadata_and_fail_closed_on_replay_ch
     assert registry.archive_customer( tenant_id="t-meta", business_id="b-meta", customer_id=customer_id, occurred_at_ms=999, correlation_id="correlation-archive", event_metadata=archive_metadata, ) == archived
     with pytest.raises(ValueError, match="metadata"):
         registry.archive_customer( tenant_id="t-meta", business_id="b-meta", customer_id=customer_id, occurred_at_ms=999, correlation_id="correlation-archive", event_metadata={**archive_metadata, "actor_id": "owner-changed"}, )
+
+
+def test_customer_workspace_roster_projects_one_scoped_snapshot(monkeypatch) -> None:
+    from entrypoints.api.provider_admin_route_handlers import ProviderAdminRouteHandlers
+
+    registry, events = _registry()
+    scope = {"tenant_id": "t-1", "business_id": "b-1"}
+    for index in range(12):
+        customer = registry.ensure_customer_identity(**scope, channel="telegram", external_subject=str(index + 1),
+                                                     display_name=f"Customer {index}", occurred_at_ms=100 + index)
+        registry.record_contact(**scope, customer_id=customer.customer.customer_id, channel="telegram",
+                                external_subject=str(index + 1), contact_id=f"msg-{index}", occurred_at_ms=200 + index)
+    active = registry.list_customers(**scope)
+    archived = active[0]
+    registry.archive_customer(**scope, customer_id=archived.customer_id, occurred_at_ms=500)
+    foreign = registry.ensure_customer_identity(tenant_id="t-1", business_id="b-2", channel="telegram", external_subject="1")
+    registry.ensure_customer_identity(tenant_id="t-2", business_id="b-1", channel="telegram", external_subject="1")
+    expected = {customer.customer_id: registry.get_customer(**scope, customer_id=customer.customer_id)
+                for customer in active if customer.customer_id != archived.customer_id}
+    scans = []
+    original = events.iter_events
+
+    def counted(*args, **kwargs):
+        scans.append(kwargs)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(events, "iter_events", counted)
+    records = registry.list_customer_records(**scope)
+    assert {record.customer.customer_id: record for record in records} == expected
+    assert len(scans) == 1
+    scans.clear()
+    response = ProviderAdminRouteHandlers(customer_registry=registry, customer_event_store=events).get_business_customers(**scope)
+    assert len(scans) == 1
+    assert response["count"] == len(expected) == 11
+    assert {row["customer_id"] for row in response["customers"]} == set(expected)
+    assert all(len(row["identities"]) == 1 and row["identities"][0]["status"] == "active" for row in response["customers"])
+    assert foreign.customer.customer_id not in {row["customer_id"] for row in response["customers"]}
+    scans.clear()
+    all_records = registry.list_customer_records(**scope, include_archived=True)
+    assert len(scans) == 1
+    assert len(all_records) == 12
+    retired = next(record for record in all_records if record.customer.customer_id == archived.customer_id)
+    assert retired.customer.status is CustomerStatus.ARCHIVED
+    assert all(identity.status is CustomerIdentityStatus.REVOKED for identity in retired.identities)

@@ -58,6 +58,14 @@ def _receipt_expense_id(scope,ref):
 def _cost_lock(store, tenant_id, business_id, *, shared=False):
     return store.serialized_effect("expense-order-cost:"+cost_digest([tenant_id,business_id]),shared=shared)
 
+def _cost_minor(expense, currency, kind, cutoff=None):
+    minor = expense.amount*(100 if currency!="XTR" else 1)
+    return int(minor) if (expense.lifecycle_status is ExpenseLifecycleStatus.RECORDED and expense.currency==currency and expense.category.value in _COST_EXPENSE_CATEGORY[kind]
+        and minor==minor.to_integral_value() and 0<minor<10**12 and (cutoff is None or expense.incurred_at_ms<=cutoff)) else None
+
+def _expense_option(expense):
+    return {"expense_id":expense.expense_id,"category":expense.category.value,"amount":format(expense.amount,"f"),"currency":expense.currency}
+
 
 class ExpenseProjector:
     def __init__(self, event_store: Any) -> None:
@@ -72,6 +80,11 @@ class ExpenseProjector:
     def _statements(self, **scope):
         return read_event_fact_rows(self._events, **scope, fact_types=frozenset({ORDER_COST_STATEMENT}), source_contract=("expense_registry",ExpenseHistoryInvariantViolation,"cost statement source invalid"), include_command=True, order_by_append=True)
 
+    def _cost_inventory(self, scope, order_id):
+        statements = self._statements(**scope)
+        current = next((r for r in reversed(statements) if r["entity_id"]==order_id),None)
+        return current, {eid for r in statements if r["entity_id"]!=order_id for ids in r["payload"]["costs"].values() for eid in ids or ()}
+
     def _cost_inputs(self, anchor, costs, *, cutoff=None):
         if set(costs)!=set(ORDER_COST_CATEGORIES) or anchor["currency"] not in {"RUB","XTR"}: raise ValueError("cost_scope_invalid")
         scope = {k:anchor[k] for k in ("tenant_id","business_id")}
@@ -81,12 +94,12 @@ class ExpenseProjector:
             values=[]
             for expense_id in ids:
                 expense=self.get(**scope,expense_id=expense_id)
-                minor=expense.amount*100 if anchor["currency"]!="XTR" else expense.amount
+                minor=_cost_minor(expense,anchor["currency"],kind,cutoff)
                 provenance=read_event_fact_rows(self._events,**scope,entity_id=expense_id,fact_types=frozenset({EXPENSE_RECORDED}),include_provenance=True)[0]["provenance"]
                 if expense_id.startswith("order-cost-") and (provenance.get("binding")!=anchor or provenance.get("kind")!=kind): raise ValueError("cost_receipt_scope_mismatch")
-                if expense.lifecycle_status is not ExpenseLifecycleStatus.RECORDED or expense.currency!=anchor["currency"] or expense.category.value not in _COST_EXPENSE_CATEGORY[kind] or minor!=minor.to_integral_value() or not 0<minor<10**12 or cutoff is not None and expense.incurred_at_ms>cutoff:
+                if minor is None:
                     raise ValueError("cost_expense_not_current_or_currency_mismatch")
-                values.append({"expense_id":expense_id,"amount_minor":int(minor),"updated_at_ms":expense.updated_at_ms})
+                values.append({"expense_id":expense_id,"amount_minor":minor,"updated_at_ms":expense.updated_at_ms})
             rows[kind]=values
         return rows
 
@@ -102,14 +115,13 @@ class ExpenseProjector:
             except (LookupError,ValueError): return False
             return inputs==payload["inputs"] and all("amount_minor" not in x or actual["amount_minor"]==x["amount_minor"] for k,entries in req["costs"].items() for x,actual in zip(entries or (),inputs[k] or (),strict=True))
 
-    def cost_view(self, *, tenant_id, business_id, order_id, anchor, eligible):
+    def cost_view(self, *, tenant_id, business_id, order_id, anchor, eligible, expense_kind=None, expense_page=0, expense_ids=(), now_ms=None):
         scope=dict(tenant_id=tenant_id,business_id=business_id)
         with _cost_lock(self._events,**scope,shared=True):
-            statements=self._statements(**scope)
-            history=[r for r in statements if r["entity_id"]==order_id]
-            current=history[-1] if history else None
-            available=[{"expense_id":e.expense_id,"category":e.category.value,"amount":format(e.amount,"f"),"currency":e.currency} for e in self.list_for_business(**scope)
-                if not e.expense_id.startswith("order-cost-") and not any(r["entity_id"]!=order_id and any(e.expense_id in (ids or ()) for ids in r["payload"]["costs"].values()) for r in statements)]
+            current, allocated=self._cost_inventory(scope,order_id)
+            available=[e for e in self.list_for_business(**scope) if not e.expense_id.startswith("order-cost-") and e.expense_id not in allocated]
+            matched=[_expense_option(e) for e in available if expense_kind is None or anchor and _cost_minor(e,anchor["currency"],expense_kind,now_ms) is not None]
+            selected=[_expense_option(e) for e in available if e.expense_id in expense_ids and anchor and any(_cost_minor(e,anchor["currency"],kind,now_ms) is not None for kind in ORDER_COST_CATEGORIES)]
             inputs=None
             if current and anchor and current["payload"]["binding"]==anchor:
                 try:
@@ -120,10 +132,15 @@ class ExpenseProjector:
             return {"anchor":cost_digest(anchor) if anchor else None,"statement_id":current["fact_id"] if current else None,"statement_decision_id":current["decision_id"] if current else None,
                 "inputs":current["payload"]["inputs"] if current else None,"current":inputs is not None,"owner_cost_minor":total,
                 "owner_attested_contribution_minor":anchor["amount_minor"]-total if eligible and total is not None else None,
-                "available_expenses":available[:100],"independent_profit_verified":False}
+                "available_expenses":matched[expense_page*100:(expense_page+1)*100],"independent_profit_verified":False,
+                **({"expense_catalog":{"kind":expense_kind,"page":expense_page,"total":len(matched),"revision":cost_digest([scope,order_id,anchor,current["fact_id"] if current else None,expense_kind,matched])}} if expense_kind is not None else {}),
+                **({"expense_selection":selected} if expense_ids else {})}
 
     def get(self, *, tenant_id: str, business_id: str, expense_id: str) -> Expense:
         facts = self._facts(tenant_id=tenant_id, business_id=business_id, expense_id=expense_id)
+        return self._project(facts,tenant_id,business_id,expense_id)
+
+    def _project(self, facts, tenant_id, business_id, expense_id):
         if not facts:
             raise ExpenseNotFound(f"expense not found: {expense_id}")
         recorded = unique_initial_creation(facts, EXPENSE_RECORDED, violation=ExpenseHistoryInvariantViolation("expense history must begin with exactly one recorded fact"))
@@ -158,15 +175,11 @@ class ExpenseProjector:
         return expense
 
     def list_for_business(self, *, tenant_id: str, business_id: str, include_voided: bool = False) -> tuple[Expense, ...]:
-        ids = sorted({str(row["entity_id"]) for row in self._facts(tenant_id=tenant_id, business_id=business_id)})
-        expenses = tuple(
-            self.get(tenant_id=tenant_id, business_id=business_id, expense_id=expense_id)
-            for expense_id in ids
-        )
-        return tuple(
-            expense for expense in expenses
-            if include_voided or expense.lifecycle_status is ExpenseLifecycleStatus.RECORDED
-        )
+        grouped = {}
+        for row in self._facts(tenant_id=tenant_id,business_id=business_id):
+            grouped.setdefault(str(row["entity_id"]),[]).append(row)
+        expenses = (self._project(grouped[eid],tenant_id,business_id,eid) for eid in sorted(grouped))
+        return tuple(e for e in expenses if include_voided or e.lifecycle_status is ExpenseLifecycleStatus.RECORDED)
 
 
 class ExpenseRegistry:
@@ -261,13 +274,11 @@ class ExpenseRegistry:
         scope={k:binding[k] for k in ("tenant_id","business_id")}
         order_id=binding["order_id"]
         from application.business_flows.sales_ai import authorization_serialization
-        from application.decisioning.authenticated_command import durable_experiment_owner
+        from application.organization.projector import durable_experiment_owner
         if not valid_order_cost_request(request) or request["anchor"]!=cost_digest(binding) or request["order_id"]!=order_id or not decision_id.startswith("api-command:"+scope["tenant_id"]+":"): raise ValueError("cost_order_evidence_changed")
         with authorization_serialization(self._events,scope["tenant_id"],shared=True), _cost_lock(self._events,**scope):
             if not durable_experiment_owner(self._events,scope["tenant_id"],scope["business_id"],actor): raise ValueError("cost_owner_required")
-            statements=self._projector._statements(**scope)
-            history=[r for r in statements if r["entity_id"]==order_id]
-            current=history[-1] if history else None
+            current, allocated=self._projector._cost_inventory(scope,order_id)
             if current and current["decision_id"]==decision_id and current["payload"]["request_hash"]==cost_digest(request): return current["fact_id"]
             if request["expected_statement_id"]!=(current["fact_id"] if current else None): raise ValueError("cost_statement_stale")
             costs, pending, used = {}, [], set()
@@ -285,7 +296,7 @@ class ExpenseRegistry:
                             source=read_event_fact_rows(self._events,**scope,entity_id=eid,fact_types=frozenset({EXPENSE_RECORDED}),include_provenance=True)
                             if expense.amount!=amount or len(source)!=1 or source[0]["provenance"]!=provenance: raise ValueError("cost_receipt_conflict")
                         else: pending.append((kind,eid,amount,provenance))
-                    if eid in used or any(r["entity_id"]!=order_id and any(eid in (ids or ()) for ids in r["payload"]["costs"].values()) for r in statements): raise ValueError("cost_expense_already_allocated")
+                    if eid in used or eid in allocated: raise ValueError("cost_expense_already_allocated")
                     used.add(eid);costs[kind].append(eid)
             pending_ids={row[1] for row in pending}
             self._projector._cost_inputs(binding,{k:None if ids is None else [x for x in ids if x not in pending_ids] for k,ids in costs.items()},cutoff=when)
@@ -299,18 +310,8 @@ class ExpenseRegistry:
     def get(self, *, tenant_id: str, business_id: str, expense_id: str) -> Expense:
         return self._projector.get(tenant_id=tenant_id, business_id=business_id, expense_id=expense_id)
 
-    def list_for_business(
-        self,
-        *,
-        tenant_id: str,
-        business_id: str,
-        include_voided: bool = False,
-    ) -> tuple[Expense, ...]:
-        return self._projector.list_for_business(
-            tenant_id=tenant_id,
-            business_id=business_id,
-            include_voided=include_voided,
-        )
+    def list_for_business(self, *, tenant_id: str, business_id: str, include_voided: bool = False) -> tuple[Expense, ...]:
+        return self._projector.list_for_business(tenant_id=tenant_id,business_id=business_id,include_voided=include_voided)
 
 
 __all__ = [

@@ -62,29 +62,19 @@ def derive_conversation_stage(evidence: CommercialEvidence) -> DerivedConversati
     return DerivedConversationStage.DISCOVERED
 
 
-def _group_calibration(calibration_history, orders, *, now_ms, proof_available, scope):
-    """Purged chronological constant-group backtest, never an individual score."""
+def _cohort_evidence(history, known_births, orders, windows, *, now_ms):
+    """Shared chronological label owner for descriptive cohorts, proposals and purged validation."""
     day = 86_400_000
     horizon = 30 * day
-    windows = ((now_ms-4*horizon, now_ms-3*horizon), (now_ms-2*horizon, now_ms-horizon))
-    output = {"basis": "purged_group_verified_capture_30d", "windows_ms": [list(w) for w in windows],
-              "observed_at_ms": now_ms, "horizon_days": 30, "train_min": 100, "holdout_min": 50, "class_min": 10,
-              "max_calibration_gap": 0.1, "max_interval_width": 0.2, "max_creation_delay_ms": day,
-              "individual_prediction": False, "outreach_authorized": False, "causality_proven": False, "prospective_validation": False, "channels": []}
-    if calibration_history is None or not scope:
-        return {**output, "unavailable_reason": "creation_history_unavailable"}
-    history, known_births = calibration_history
-    if any((lead.tenant_id, lead.business_id) != (scope["tenant_id"], scope["business_id"]) for lead, _, _ in history):
-        return {**output, "unavailable_reason": "scope_unverified"}
     entries = [(lead, birth, group) for lead, _, (birth, _) in history for group, (start, end) in enumerate(windows)
-               if 0 < lead.created_at_ms and start <= lead.created_at_ms < end]
+               if lead.created_at_ms > 0 and start <= lead.created_at_ms < end]
     rows = {lead.lead_id: (lead, birth, group) for lead, birth, group in entries}
     customers, conversations, identities = (Counter(getattr(lead, field) for lead, _, _ in entries)
                                             for field in ("customer_id", "conversation_id", "lead_id"))
     duplicate = {lead.lead_id for lead, _, _ in entries if customers[lead.customer_id] > 1 or conversations[lead.conversation_id] > 1 or identities[lead.lead_id] > 1}
     missing = {lead.lead_id for lead, birth, group in entries if not all((lead.customer_id, lead.conversation_id, lead.channel, birth))
                or birth[0] not in known_births or not lead.created_at_ms <= birth[1] <= lead.created_at_ms+day or birth[1] >= windows[group][1]}
-    paid, ambiguous = set(), set()
+    paid, ambiguous, captures = set(), set(), {}
     invoices = Counter(order.get("invoice_id") for order in orders)
     for order in orders:
         lid = order.get("lead_id")
@@ -99,13 +89,32 @@ def _group_calibration(calibration_history, orders, *, now_ms, proof_available, 
                 or type(at) is not int or at < (birth[1] if birth else lead.created_at_ms)):
             ambiguous.add(lid)
         elif order.get("provider_verified") is True:
-            if type(observed) is not int or type(known) is not int or not at <= observed <= known <= now_ms or known > cutoff:
+            if type(observed) is not int or type(known) is not int or not at <= observed <= known <= now_ms or known > cutoff or type(order.get("paid_minor")) is not int or order["paid_minor"] <= 0:
                 ambiguous.add(lid)
             else:
                 paid.add(lid)
+                captures.setdefault(lid, []).append((order["invoice_id"], at, observed, known))
         elif type(order.get("paid_minor")) is not int or order["paid_minor"] != 0 or order.get("payment_readiness_reason") in {
                 "offering_payment_and_fulfilment_authority_unconfigured", "payment_authority_unconfigured", "invoice_recovery_required"}:
             ambiguous.add(lid)
+    return entries, paid - ambiguous - missing - duplicate, ambiguous, missing, duplicate, captures
+
+
+def _group_calibration(calibration_history, orders, *, now_ms, proof_available, scope):
+    """Purged chronological constant-group backtest, never an individual score."""
+    day = 86_400_000
+    horizon = 30 * day
+    windows = ((now_ms-4*horizon, now_ms-3*horizon), (now_ms-2*horizon, now_ms-horizon))
+    output = {"basis": "purged_group_verified_capture_30d", "windows_ms": [list(w) for w in windows],
+              "observed_at_ms": now_ms, "horizon_days": 30, "train_min": 100, "holdout_min": 50, "class_min": 10,
+              "max_calibration_gap": 0.1, "max_interval_width": 0.2, "max_creation_delay_ms": day,
+              "individual_prediction": False, "outreach_authorized": False, "causality_proven": False, "prospective_validation": False, "channels": []}
+    if calibration_history is None or not scope:
+        return {**output, "unavailable_reason": "creation_history_unavailable"}
+    history, known_births = calibration_history
+    if any((lead.tenant_id, lead.business_id) != (scope["tenant_id"], scope["business_id"]) for lead, _, _ in history):
+        return {**output, "unavailable_reason": "scope_unverified"}
+    entries, paid, ambiguous, missing, duplicate, _ = _cohort_evidence(history, known_births, orders, windows, now_ms=now_ms)
     for channel in sorted({lead.channel for lead, _, _ in entries if lead.channel}):
         groups = [{lead.lead_id for lead, _, i in entries if i == group and lead.channel == channel} for group in range(2)]
         train, holdout = (len(g) for g in groups)
@@ -134,32 +143,26 @@ def buyer_qualification_history(leads, orders, *, now_ms: int, proof_available: 
     """Time-split 30-day lead capture baseline; not an individual propensity or causal result."""
     orders = tuple(orders)
     horizon = 30 * 86_400_000
-    by_lead = {lead.lead_id: lead for lead in leads if lead.customer_id and lead.conversation_id and lead.channel}
-    paid, unknown = set(), set()
-    for order in orders:
-        lead = by_lead.get(order["lead_id"])
-        if lead is None or order["customer_id"] != lead.customer_id:
-            continue
-        observed = order.get("payment_proof_observed_at_ms")
-        if order["provider_verified"] is True and type(observed) is int and lead.created_at_ms <= observed <= now_ms:
-            if observed <= lead.created_at_ms + horizon:
-                paid.add(lead.lead_id)
-        elif order["paid_minor"] > 0:  # no confirmed timestamp; do not turn manual money into a negative label
-            unknown.add(lead.lead_id)
+    windows = ((now_ms-3*horizon, now_ms-2*horizon), (now_ms-2*horizon, now_ms-horizon))
+    history, known = calibration_history if calibration_history is not None else ([(lead, None, (None, ())) for lead in leads], set())
+    if not scope or any((lead.tenant_id, lead.business_id) != (scope["tenant_id"], scope["business_id"]) for lead, _, _ in history):
+        history, known = [], set()
+    entries, paid, ambiguous, missing, duplicate, captures = _cohort_evidence(history, known, orders, windows, now_ms=now_ms)
+    unknown = ambiguous | missing | duplicate
     results, proposals = [], []
-    for channel in sorted({lead.channel for lead in by_lead.values()}):
-        groups = [{lead.lead_id for lead in by_lead.values() if lead.channel == channel and lead.created_at_ms > 0
-                   and start <= lead.created_at_ms < end} for start, end in ((now_ms-3*horizon, now_ms-2*horizon), (now_ms-2*horizon, now_ms-horizon))]
+    for channel in sorted({lead.channel for lead, _, _ in entries if lead.channel}):
+        groups = [{lead.lead_id for lead, _, i in entries if i == group and lead.channel == channel} for group in range(2)]
         (train, test) = groups
         a, b = (len(train & paid), len(test & paid))
         calibrated = bool(proof_available and len(train) >= 20 and len(test) >= 10 and a and b
-                          and not ((train | test) & (unknown-paid)) and abs(a/len(train)-b/len(test)) <= 0.20)
+                          and not ((train | test) & unknown) and all(lead.channel for lead, _, _ in entries) and abs(a/len(train)-b/len(test)) <= 0.20)
         results.append({"channel": channel, "older_leads": len(train), "older_captures": a, "recent_leads": len(test),
-                        "recent_captures": b, "unverified_money_leads": len((train | test) & (unknown-paid)),
+                        "recent_captures": b, "unverified_money_leads": len((train | test) & unknown),
                         "historical_capture_rate": round(b/len(test), 4) if calibrated else None})
         if calibrated and scope:
             evidence = payload_hash({**scope, "channel": channel, "older": sorted(train), "recent": sorted(test),
-                                     "older_paid": sorted(train & paid), "recent_paid": sorted(test & paid)})
+                                     "creation_proofs": sorted((lead.lead_id, lead.created_at_ms, lead.customer_id, lead.conversation_id, birth) for lead, birth, _ in entries if lead.lead_id in train | test),
+                                     "capture_proofs": sorted((lid, sorted(captures[lid])) for lid in (train | test) & paid)})
             proposals.append({"channel": channel, "status": "blocked_before_execution", "action_type": ACTION_CREATE_EXPERIMENT_V1,
                               "blocking_reasons": ["measurement_assignment_unverified", "owner_decision_authority_required"],
                               "payload": {**scope, "experiment_id": "exp_" + evidence[:32], "name": "Проверка квалификации обращений",

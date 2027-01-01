@@ -8,7 +8,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import time
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
@@ -239,6 +238,14 @@ def parse_slot(arg: str, *, now_ms: int, tz: str = "Europe/Moscow") -> dict[str,
                 starts_at_ms=starts_at_ms, duration_min=duration)
 
 
+def bind_catalog_slot(change, title, offering_id, facts):
+    """Preserve first-write historical slot IDs; new catalog slots use exact offering identity."""
+    opened = {p["slot_id"]: p for p in reversed(facts) if p.get("step") == "slot_opened" and p.get("slot_id")}
+    ids = [sid for sid, p in opened.items() if p.get("offering_id") == offering_id and p.get("starts_at_ms") == change["starts_at_ms"]]
+    if len(ids) > 1:
+        raise ValueError("несколько исторических записей услуги на это время")
+    return {**change, "title": title, "offering_id": offering_id, "slot_id": ids[0] if ids else stable_id("slot", change["starts_at_ms"], "offering", offering_id)}
+
 def parse_sessions(arg: str, *, now_ms: int, tz: str = "Europe/Moscow") -> list[dict[str, Any]]:
     """``YYYY-MM-DD HH:MM minutes N title``: N daily sessions of one event (donor EventSession model)."""
     parts = str(arg or "").split()
@@ -329,11 +336,22 @@ def _private_booking_identity(key):
 
 
 def private_booking_active(store,tenant,business,key):
-    from application.organization.registry import active_businesses
+    from application.organization.projector import active_businesses
     from crm.customer_registry import CustomerRegistry
     route=_private_booking_identity(key)
     return bool(route and business in dict(active_businesses(store,tenant_id=tenant)) and CustomerRegistry.active_identity_owner(store,tenant_id=tenant,business_id=business,channel=route[0],provider_account_id=route[1],external_subject=route[2])==route[3])
 
+
+
+def resolve_private_booking_customer(store, tenant_id, business, user_id, channel, account, execution_business):
+    """Resolve the current CRM-bound private booking identity before any route mutation."""
+    from crm.customer_registry import CustomerRegistry
+
+    crm = CustomerRegistry.active_identity_owner(store, tenant_id=tenant_id, business_id=business, channel=channel, external_subject=user_id, provider_account_id=account) if account and business else None
+    customer_id = booking_customer_key(user_id, channel, account or "", crm_customer=crm or "")
+    if not private_booking_active(store, tenant_id, business, customer_id) or execution_business() not in ("", None, business):
+        raise ValueError("booking_private_identity_unverified")
+    return customer_id
 
 
 def book(slots: dict[str, Slot], slot: Slot | None, *, customer_id: str, now_ms: int) -> dict[str, Any]:
@@ -395,30 +413,6 @@ def sent_reminders(payloads: list[dict[str, Any]]) -> set[tuple[str, int, int]]:
     return sent
 
 
-def booking_message_identity(tenant_id, business_id, provider, account, context):
-    """Same durable identity for approval deduplication and receipt recovery."""
-    return hashlib.sha256(json.dumps([tenant_id, business_id, provider, account or "", context], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
-def native_reminder_job(slot, minutes, tenant_id, business_id):
-    route = booking_native_route(slot.customer_id)
-    if route is None:
-        return None
-    channel, account, recipient = route
-    provider = channel + "_messaging"
-    context = dict(slot_id=slot.slot_id, customer_id=slot.customer_id, revision=slot.revision, minutes=minutes, recipient=recipient)
-    job_id = f"provider-sync-{provider}-{booking_message_identity(tenant_id, business_id, provider, account, context)[:32]}"
-    return provider, job_id, context
-
-
-def accepted_reminder_receipt(row, *, tenant_id, business_id, provider, job_id):
-    parsed = row.get("parsed_response")
-    ref = str(parsed.get("resource_id") or "").strip() if isinstance(parsed, dict) else ""
-    return ref if (row.get("queue_job_id") == job_id and row.get("tenant_id") == tenant_id and row.get("business_id") == business_id
-                   and row.get("provider_key") == provider and row.get("operation") == "message_send" and row.get("mode") == "live"
-                   and row.get("status") == "live_executed" and row.get("accepted") is True and ref and ref != job_id) else None
-
-
 def inactive_imported_booking_routes(facts, store, tenant, business, now_ms=0, *, slot_ids=None):
     """Keep the occupied appointment, but recheck its imported CRM recipient before disclosure."""
     from crm.customer_registry import CustomerRegistry
@@ -430,49 +424,6 @@ def inactive_imported_booking_routes(facts, store, tenant, business, now_ms=0, *
             and (not business or p.get("business_id") != business or not CustomerRegistry.owns_active_identity(store, tenant_id=tenant, business_id=business,
                 customer_id=p["crm_customer_id"], channel=(route := booking_native_route(p["customer_id"]) or ("telegram", "", p["customer_id"]))[0],
                 external_subject=route[2]))}
-
-
-def linked_delivery_routes(facts, slot, *, scoped):
-    """Existing verification links are the only alternate reminder coordinates."""
-    from application.business_flows import event_channels
-
-    for (sid, owner, channel), subject in sorted(event_channels.channels(facts).items()):
-        if (sid, owner) != (slot.slot_id, slot.customer_id) or channel not in {"vk", "max"} or subject == owner or owner.startswith("cp:") or (booking_native_route(owner) and not scoped):
-            continue
-        if (route := booking_native_route(subject)) and route[0] == channel and scoped:
-            yield route
-        elif not route and subject.count(":") < 2:
-            yield channel, "", subject.removeprefix(channel + ":")
-
-
-
-def validate_approved_reminder(store, tenant_id, business_id, provider, payload, context, *, notice=False):
-    """Recheck the current booking and verified recipient immediately before external delivery."""
-    kind = "booking_notice" if notice else "booking_reminder"
-    try:
-        facts = projection.bookings_facts(projection.flow_payloads(store, tenant_id=tenant_id, event_type="bookings@v1"), business_id=business_id)
-        slot = replay(facts)[context["slot_id"]]
-        channel=provider.removesuffix("_messaging")
-        coordinate={**PRIVATE_CUSTOMER_REPLY_RECIPIENTS,"vk":"peer_id","max":"user_id"}[channel]
-        recipient, revision, owner = context["recipient"], context["revision"], context["customer_id"]
-        route = (channel, str(payload.get("provider_account_id") or ""), recipient)
-        now = int(time.time()*1000)
-        if slot.slot_id in inactive_imported_booking_routes(facts, store, tenant_id, business_id, now) or slot.revision != revision or payload.get(coordinate) != private_event_recipient(channel,recipient,route[1]) or payload.get("chat_id") or not business_id or (route[1] and not projection.bookings_business_scope_required()):
-            raise ValueError("stale booking message")
-        linked = route in linked_delivery_routes(facts, slot, scoped=projection.bookings_business_scope_required())
-        primary = booking_native_route(owner) == route
-        if channel in PRIVATE_CUSTOMER_REPLY_RECIPIENTS and (not primary or not private_booking_active(store,tenant_id,business_id,owner)): raise ValueError("booking_private_identity_changed")
-        if notice:
-            states = {"booked": ("booked", owner), "booking_cancelled": ("open", ""), "slot_rescheduled": ("booked", owner), "slot_edited": ("booked", owner)}
-            if now < slot.starts_at_ms and states[context["step"]] == (slot.status, slot.customer_id) and (primary or route[1] and linked and context["step"] in {"slot_rescheduled", "slot_edited"}):
-                return
-        elif slot.status == "booked" and slot.customer_id == owner:
-            minutes = context["minutes"]
-            if minutes in REMINDER_KIND and slot.starts_at_ms-minutes*60_000 <= now < slot.starts_at_ms and (primary or linked):
-                return
-    except (AttributeError, KeyError, TypeError, ValueError, OSError):
-        pass
-    raise RuntimeError(kind+"_no_longer_eligible")
 
 
 def zone_label(tz: str) -> str:
@@ -490,9 +441,3 @@ __all__ = [
     "REMINDER_OFFSETS_MIN", "Slot", "book", "cancel", "due_reminders", "edit", "fmt", "parse_sessions",
     "parse_slot", "reminder_plan", "replay", "reschedule", "sent_reminders", "upcoming",
 ]
-
-
-def private_booking_plain_reply(body, text, markup):
-    if body.get("_booking_plain") and markup:
-        return text + "\n\nОтправьте код действия отдельным сообщением:\n" + "\n".join(f'{button["text"][:40]}: {button["callback_data"]}' for row in markup.get("inline_keyboard", []) for button in row), None
-    return text, markup

@@ -1,0 +1,17 @@
+import assert from "node:assert/strict";
+import {candidatePayload,publicLink,terms,validTerms,validatePartnerRanking,validatePartnerProposal} from "../src/partnerOpportunityReview.js";
+const a=candidatePayload({partner_id:"a",name:"A",topics:"service, service",followers:"8000",source_url:"https://example.test/a",contact_value:"https://example.test/contact",competitor:false});
+const b={...a,partner_id:"b",competitor:true};
+const scope={tenant_id:"t",business_id:"b",advisory_only:true,outbound_sent:false};
+const row={partner_id:"a",fit:80,relevance:100,audience_quality:100,contactability:82,collaboration:58,risk:20,reasons:["strong_audience_overlap","first_contact_not_authorized"],eligible_for_manual_review:true,eligible_for_automatic_contact:false};
+const second={...row,partner_id:"b",fit:10,risk:85,reasons:["direct_competitor","first_contact_not_authorized"],eligible_for_manual_review:false};
+const ranked={...scope,ranking:[row,second]};
+assert.ok(a);assert.deepEqual(a.topics,["service"]);assert.equal(a.contact_basis,"public_business_contact");
+assert.ok(validTerms(terms("a,b,a")));
+assert.deepEqual(validatePartnerRanking(ranked,"t","b",[a,b]),ranked.ranking);
+for(const value of ["http://example.test","https://u:p@example.test","https://example.test/?token=secret","https://example.test/#secret","javascript:alert(1)","https://example.test/ a"])assert.equal(publicLink(value),false);
+for(const patch of [{tenant_id:"foreign"},{business_id:"foreign"},{advisory_only:false},{outbound_sent:true},{ranking:[row,row]},{ranking:[second,row]},{ranking:[{...row,fit:NaN},second]},{ranking:[{...row,eligible_for_automatic_contact:true},second]},{ranking:[row,{...second,eligible_for_manual_review:true}]},{ranking:[{...row,reasons:["contact_basis_verified"]},second]}])assert.equal(validatePartnerRanking({...ranked,...patch},"t","b",[a,b]),null);
+const proposal={...scope,proposal:{partner_id:"a",business_id:"b",requires_human_approval:true,outreach_draft:"draft",joint_content_draft:"content"}};
+assert.equal(validatePartnerProposal(proposal,"t","b","a"),proposal.proposal);
+for(const patch of [{tenant_id:"foreign"},{outbound_sent:true},{proposal:{...proposal.proposal,partner_id:"foreign"}},{proposal:{...proposal.proposal,requires_human_approval:false}}])assert.equal(validatePartnerProposal({...proposal,...patch},"t","b","a"),null);
+console.log("PARTNER_OPPORTUNITY_REVIEW_CONTRACT_OK cases=26");

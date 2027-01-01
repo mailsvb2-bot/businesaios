@@ -10,7 +10,7 @@ from pathlib import Path
 def test_owner_booking_web_worker(tmp_path):
     from tests.api.test_authenticated_runtime_effect_journey import _clean_test_environment
 
-    env={**_clean_test_environment(),"APP_ENV":"dev","ENV":"dev","RUN_MODE":"demo","STORAGE_BACKEND":"sqlite",
+    env={**_clean_test_environment(tmp_path),"APP_ENV":"dev","ENV":"dev","RUN_MODE":"demo","STORAGE_BACKEND":"sqlite",
          "DATA_DIR":str(tmp_path),"BUSINESAIOS_DATA_DIR":str(tmp_path),"BUSINESAIOS_HOME":str(tmp_path/"home"),
          "RUNTIME_DIR":str(tmp_path/"runtime"),"TENANT_ID":"parent","BUSINESAIOS_KEY_PROVIDER_MASTER_KEY_PATH":str(tmp_path/"master.key"),
          "API_CONTROL_PLANE_API_KEY_PEPPER":"booking-proof-pepper","BUSINESAIOS_API_IDEMPOTENCY_PATH":str(tmp_path/"api-idem.db"),
@@ -115,6 +115,53 @@ def _run():
         assert len(view()["slots"])==1 and view()["slots"][0]["status"]=="booked"
         assert submit("close","close_slot",{"slot":open_slot}).json()==closed.json()
         assert submit("close","close_slot",{"slot":open_slot},foreign,bid="foreign").json()["status"]=="blocked"
+        # The owner may navigate catalog and schedule beyond the first 50, independently.
+        for i in range(52):
+            oid, sid, title = f"tail-offer-{i:02}", f"tail-slot-{i:02}", f"Z Service {i:02}"
+            fact("business_admin@v1", {"step":"offering_created","offering_id":oid,"format":"individual","title":title,"description":"Synthetic"})
+            fact("bookings@v1", {"step":"slot_opened","slot_id":sid,"offering_id":oid,"title":title,
+                "starts_at_ms":int((future+timedelta(days=10,hours=i)).timestamp()*1000),"duration_min":60})
+        fact("bookings@v1", {"step":"booked","slot_id":"tail-slot-50","customer_id":"987","revision":1},who="987")
+        def page(query="", headers=owner):
+            result=api.get(base+query,headers=headers)
+            assert result.status_code==200,result.text
+            return result.json()
+        first_page=page()
+        tail=page("?offer_page=1&slot_page=1")
+        assert first_page["offers_total"]==tail["offers_total"]==53 and first_page["slots_total"]==tail["slots_total"]==53
+        assert tail["offer_page"]==tail["slot_page"]==1 and first_page["view_revision"]==tail["view_revision"]
+        assert [o["id"] for o in tail["offerings"]]==[f"tail-offer-{i:02}" for i in range(49,52)]
+        assert [s["id"] for s in tail["slots"]]==[f"tail-slot-{i:02}" for i in range(49,52)]
+        assert [o["id"] for o in page("?offer_page=1")["offerings"]]==[o["id"] for o in tail["offerings"]]
+        assert page("?offer_page=1")["slots"]==first_page["slots"] and page("?slot_page=1")["offerings"]==first_page["offerings"]
+        assert [r["slot_id"] for r in tail["reminder_review"]]==["tail-slot-50"]
+        assert {o["status"] for o in tail["reminder_review"][0]["offsets"]}=={"future"}
+        assert page("?slot_id=tail-slot-50",headers=foreign)["slot_readback"] is None
+        assert api.get(base+"?slot_page=-1",headers=owner).status_code==422
+        assert api.get(base+"?offer_page=10001",headers=owner).status_code==422
+        assert not page("?offer_page=2&slot_page=2")["offerings"] and not page("?offer_page=2&slot_page=2")["slots"]
+        # Open time from a tail offering via the canonical existing signed worker.
+        tail_arg={"offering_id":"tail-offer-51","offering_title":"Z Service 51",
+            "local_start":(future+timedelta(days=20)).strftime("%Y-%m-%d %H:%M"),"duration_min":60}
+        tail_open=submit("tail-create","add_slot",tail_arg)
+        assert tail_open.json()["status"]=="verified",tail_open.text
+        tail_opened=tail_open.json()["details"]["booking_result"]["slot"]
+        assert page("?slot_id="+tail_opened["id"])["slot_readback"]==tail_opened
+        assert submit("tail-create","add_slot",tail_arg).json()==tail_open.json()
+        assert page()["slots_total"]==54 and page()["view_revision"]!=tail["view_revision"]
+        # A move/close may leave the current page; read exact canonical receipt, not list absence.
+        target=tail["slots"][0]
+        edit_tail=submit("tail-edit","edit_slot",{"slot":target,"duration_min":45})
+        assert edit_tail.json()["status"]=="verified",edit_tail.text
+        new_tail=edit_tail.json()["details"]["booking_result"]["slot"]
+        move_tail=submit("tail-move","reschedule_slot",{"slot":new_tail,"local_start":(future+timedelta(days=21)).strftime("%Y-%m-%d %H:%M")})
+        assert move_tail.json()["status"]=="verified",move_tail.text
+        moved_tail=move_tail.json()["details"]["booking_result"]["slot"]
+        close_tail=submit("tail-close","close_slot",{"slot":moved_tail})
+        assert close_tail.json()["status"]=="verified",close_tail.text
+        closed_tail=close_tail.json()["details"]["booking_result"]["slot"]
+        assert closed_tail["status"]=="closed" and page("?slot_id="+closed_tail["id"])["slot_readback"]==closed_tail
+        assert page()["slots_total"]==53 and page("?slot_id="+closed_tail["id"],headers=foreign)["slot_readback"] is None
         set_business_timezone(org,tenant_id=tenant,business_id=business,timezone_name="Europe/Moscow",idempotency_key="tz-change",event_metadata={"actor_id":actor})
         assert submit("old-tz","add_slot",arg).json()["status"]=="blocked"
         grant(actor,business,False)

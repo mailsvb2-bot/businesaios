@@ -52,25 +52,25 @@ class CanonicalProcessWorkspace:
         except (TypeError, ValueError) as exc:
             raise ProcessWorkspaceError(str(exc) or "invalid_process_observation", 422) from exc
         return {
-            "status": "recorded", "evidence_id": item.evidence_id, "process_key": item.process_key,
+            "tenant_id": tenant_id, "business_id": business_id, "status": "recorded", "evidence_id": item.evidence_id, "process_key": item.process_key,
             "occurred_at": item.occurred_at.isoformat(), "source": item.source, "trust_weight": item.trust_weight,
         }
 
     def suggest_observations(self, *, tenant_id: str, business_id: str) -> dict[str, object]:
         suggest = getattr(self.evidence_source, "suggest_observations", None)
         rows = suggest(tenant_id=tenant_id, business_id=business_id) if callable(suggest) else []
-        return {"business_id": business_id, "suggestions": rows, "status": "ok" if rows else "no_confirmed_events", "writes": "owner_confirms_each"}
+        return {"tenant_id": tenant_id, "business_id": business_id, "suggestions": rows, "status": "ok" if rows else "no_confirmed_events", "writes": "owner_confirms_each"}
 
     def discover(self, *, tenant_id: str, business_id: str) -> dict[str, object]:
         observations = self.evidence_source.load_process_observations(tenant_id=tenant_id, business_id=business_id)
         if not observations:
-            return {"business_id": business_id, "opportunities": [], "rejected": [], "status": "insufficient_process_evidence"}
+            return {"tenant_id": tenant_id, "business_id": business_id, "opportunities": [], "rejected": [], "status": "insufficient_process_evidence"}
         try:
             report = self.service.discover(observations)
         except ValueError as exc:
             raise ProcessWorkspaceError("invalid_or_conflicting_process_evidence", 409) from exc
         return {
-            "business_id": business_id,
+            "tenant_id": tenant_id, "business_id": business_id,
             "generated_at": report.generated_at.isoformat(),
             "opportunities": [opportunity_card(item) for item in report.opportunities],
             "rejected": [opportunity_card(item) for item in report.rejected_processes],
@@ -107,7 +107,7 @@ class CanonicalProcessWorkspace:
         self.blueprint_ledger.save(blueprint=blueprint, baseline=opportunity.baseline)
         advisory = self.service.decisioncore_payload(blueprint)
         return {
-            "blueprint": blueprint_card(blueprint),
+            "tenant_id": tenant_id, "business_id": business_id, "blueprint": blueprint_card(blueprint),
             "decisioncore_advisory": advisory,
             "decisioncore_goal": str(advisory["objective"]),
             "execution_created": False,
@@ -162,7 +162,7 @@ class CanonicalProcessWorkspace:
         )
         if intervention is None or not intervention.server_validated or not intervention.execution_verified:
             return {
-                "blueprint_id": blueprint_id,
+                "tenant_id": tenant_id, "business_id": business_id, "blueprint_id": blueprint_id,
                 "status": "intervention_not_verified",
                 "measurement": None,
                 "measurement_ready": False,
@@ -172,7 +172,7 @@ class CanonicalProcessWorkspace:
         )
         if not after:
             return {
-                "blueprint_id": blueprint_id,
+                "tenant_id": tenant_id, "business_id": business_id, "blueprint_id": blueprint_id,
                 "status": "insufficient_after_evidence",
                 "measurement": None,
                 "measurement_ready": False,
@@ -195,7 +195,7 @@ class CanonicalProcessWorkspace:
         except ValueError as exc:
             raise ProcessWorkspaceError("measurement_evidence_integrity_failed", 409) from exc
         return {
-            "blueprint_id": blueprint_id,
+            "tenant_id": tenant_id, "business_id": business_id, "blueprint_id": blueprint_id,
             "status": "ok",
             "measurement": roi_card(report),
             "measurement_ready": True,

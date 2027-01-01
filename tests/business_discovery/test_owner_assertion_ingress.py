@@ -369,3 +369,54 @@ def test_owner_assertion_scope_is_tenant_and_business_isolated(tmp_path) -> None
         tenant_id="tenant-2",
         business_id="business-2",
     ).values["business"]["profile"]["industry"] == "retail"
+
+
+def test_superseded_owner_assertion_replay_preserves_current_same_field(tmp_path):
+    ingress, events, evidence, snapshots = _ingress(tmp_path)
+    scope = dict(tenant_id="tenant-1", business_id="business-1")
+    old = _assertion()
+    first = ingress.ingest(assertion=old, idempotency_key="old", recorded_at_ms=1_700_000_000_100)
+    new = _assertion(value="retail", observed_at_ms=1_700_000_001_000)
+    latest = ingress.ingest(assertion=new, idempotency_key="new", recorded_at_ms=1_700_000_001_100)
+    before = snapshots.load_latest(**scope)
+    assert before.fields["business.profile.industry"].value == "retail"
+    replay = ingress.ingest(assertion=old, idempotency_key="old", recorded_at_ms=1_700_000_002_000)
+    after = snapshots.load_latest(**scope)
+    assert replay.replayed and replay.fact_id == first.fact_id and replay.evidence_id == first.evidence_id
+    assert replay.state_id == latest.state_id == before.state_id == after.state_id
+    assert after.fields["business.profile.industry"].value == "retail"
+    assert after.to_dict() == before.to_dict()
+    assert len(list(events.iter_events(tenant_id="tenant-1", start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE))) == 2
+    assert len(evidence.list_for_tenant(tenant_id="tenant-1")) == 2
+
+
+@pytest.mark.parametrize("old_observed", [1_700_000_000_000, 1_700_000_001_000])
+def test_late_new_historical_owner_fact_is_durable_not_current(tmp_path, old_observed):
+    ingress, events, evidence, snapshots = _ingress(tmp_path)
+    scope = dict(tenant_id="tenant-1", business_id="business-1")
+    latest = ingress.ingest(assertion=_assertion(value="retail", observed_at_ms=1_700_000_001_000), idempotency_key="new", recorded_at_ms=1_700_000_001_100)
+    late = ingress.ingest(assertion=_assertion(observed_at_ms=old_observed), idempotency_key="late", recorded_at_ms=1_700_000_002_000)
+    assert not late.replayed and late.state_id == latest.state_id
+    assert snapshots.load_latest(**scope).fields["business.profile.industry"].value == "retail"
+    assert len(list(events.iter_events(tenant_id="tenant-1", start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE))) == 2
+    assert len(evidence.list_for_tenant(tenant_id="tenant-1")) == 2
+
+
+def test_replay_repairs_missing_field_without_rewinding_newer_other_field_clock(tmp_path):
+    ingress, _, _, snapshots = _ingress(tmp_path)
+    scope = dict(tenant_id="tenant-1", business_id="business-1")
+    path = snapshots._path(**scope)
+    ingress.ingest(assertion=_assertion(field_key="market.region", value="Nizhny Novgorod"), idempotency_key="region", recorded_at_ms=1_700_000_000_100)
+    stale = path.read_bytes()
+    first = ingress.ingest(assertion=_assertion(), idempotency_key="industry", recorded_at_ms=1_700_000_000_200)
+    path.write_bytes(stale)
+    ingress.ingest(assertion=_assertion(field_key="market.city", value="City", observed_at_ms=1_700_000_010_000), idempotency_key="city", recorded_at_ms=1_700_000_010_100)
+    before = snapshots.load_latest(**scope)
+    assert "business.profile.industry" not in before.fields
+    replay = ingress.ingest(assertion=_assertion(), idempotency_key="industry", recorded_at_ms=1_700_000_011_000)
+    after = snapshots.load_latest(**scope)
+    assert replay.replayed and replay.fact_id == first.fact_id
+    assert after.fields["business.profile.industry"].value == "medical_services"
+    assert after.fields["business.profile.industry"].meta["business_discovery_fact_id"] == first.fact_id
+    assert after.synthesized_at_ms == before.synthesized_at_ms
+    assert all(after.fields[name].value == row.value for name, row in before.fields.items())

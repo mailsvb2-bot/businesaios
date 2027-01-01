@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from shared.types import text_or_empty as _text
@@ -107,6 +107,27 @@ def project_market_intelligence_derived_evidence(
         },
         **kwargs,
     ).normalized_for_write()
+
+
+def current_public_market_observation(record, tenant, business, now):
+    """Single read admission for research candidates and advisory hypotheses."""
+    from contracts.platforms.market_intelligence_provider_catalog import public_market_profile
+
+    provider = record.source
+    profile = public_market_profile(provider)
+    payload = record.payload["payload"]
+    summary = payload["summary"]
+    moment = datetime.fromisoformat(summary["observed_at"].replace("Z", "+00:00"))
+    if ((record.tenant_id, record.business_id) != (tenant, business)
+            or provider not in {"github_open_products", "ted_public_procurement"}
+            or record.source_type != "market_intelligence_derived" or record.verification_status != "recorded"
+            or record.labels.get("derived_kind") != profile["derived_kind"] or not record.refs
+            or summary["evidence_kind"] != profile["evidence_kind"]
+            or not isinstance(payload["query"], str) or not payload["query"]
+            or not isinstance(payload["observation_id"], str) or not payload["observation_id"]
+            or moment.tzinfo is None or not now - timedelta(days=14) <= moment <= now):
+        raise ValueError("unverified_public_market_observation")
+    return payload, payload["notices" if provider == "ted_public_procurement" else "repositories"]
 
 
 def persist_market_intelligence_derived_evidence(

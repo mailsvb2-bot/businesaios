@@ -79,6 +79,7 @@ def test_route_is_off_by_default_and_read_only_when_on(monkeypatch):
     response = client.get("/business-workspace/process-observations/suggestions")
     assert response.status_code == 200
     body = response.json()
+    assert (body["tenant_id"], body["business_id"]) == ("t1", "b1")
     assert body["writes"] == "owner_confirms_each"
     assert [row["process_key"] for row in body["suggestions"]] == ["deal_followup"]
 
@@ -86,7 +87,7 @@ def test_route_is_off_by_default_and_read_only_when_on(monkeypatch):
     response = client.get("/business-workspace/process-observations/suggestions")
     assert response.status_code == 200
     assert response.json() == {
-        "business_id": "b1", "suggestions": [], "status": "no_confirmed_events", "writes": "owner_confirms_each",
+        "tenant_id": "t1", "business_id": "b1", "suggestions": [], "status": "no_confirmed_events", "writes": "owner_confirms_each",
     }
     assert store.writes == []
 

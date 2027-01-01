@@ -90,8 +90,10 @@
 
 .public-market-form, .public-market-result { display: grid; gap: 10px; min-width: 0; }
 .public-market-form > label:first-child { display: grid; gap: 6px; font-weight: 600; }
-.public-market-form .public-market-confirm { display: flex; align-items: flex-start; gap: 8px; line-height: 1.4; }
-.public-market-confirm input { width: auto; margin: 3px 0 0; flex: 0 0 auto; }
+.public-market-form .public-market-confirm { display: flex; align-items: flex-start; justify-content: flex-start; gap: 8px; line-height: 1.4; width: 100%; text-align: left; padding: 8px 0; min-height: 44px; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.public-market-confirm:disabled { cursor: default; opacity: .6; }
+.public-market-confirm:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; border-radius: 4px; }
+.public-market-check { display: grid; place-items: center; flex: 0 0 18px; height: 18px; border: 1px solid currentColor; border-radius: 4px; font-size: 15px; font-weight: 700; margin-top: 2px; }
 .public-market-form button { justify-self: start; }
 .public-market-result ul { display: grid; gap: 12px; margin: 0; padding-left: 20px; }
 .public-market-result li { overflow-wrap: anywhere; }

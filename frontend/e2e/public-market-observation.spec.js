@@ -1,6 +1,41 @@
 import { expect, test } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import path from "node:path";
+import {createHash} from "node:crypto";
+
+// The select's value identifies the complete owner/revision/evidence/loss
+// snapshot, not merely its opportunity ID. Check the actual visible choice
+// and its independently determined identity; a stale selection must not
+// silently move to another snapshot.
+const exactOption = (actor, hints) => JSON.stringify([actor,hints.market_opportunity_id,hints.market_review_revision,
+  hints.market_evidence_id,hints.review_key,hints.market_source_url,hints.loss_stage,hints.loss_count,hints.lead_count]);
+const chooseExact = async (control, actor, hints) => {
+  const identity = exactOption(actor, hints);
+  await expect(control.locator("option").filter({hasText:hints.market_source_url + " — " + hints.research_focus})).toHaveCount(1);
+  await control.selectOption({label:hints.market_source_url + " — " + hints.research_focus});
+  await expect(control).toHaveValue(identity);
+};
+const readMarket = async (page, market) => {
+  const response = page.waitForResponse(r => r.url().endsWith("/api/business-workspace/acquisition/market-observations") && r.request().method() === "GET");
+  await market.getByRole("button", {name:"Показать наблюдения"}).click();
+  const receipt = await response;
+  expect(receipt.status()).toBe(200);
+  return receipt.json();
+};
+const marketHints = (snapshot, selection, owner) => {
+  expect(snapshot.tenant_id).toBe(owner.tenant_id);
+  expect(snapshot.business_id).toBe(owner.business_id);
+  expect(snapshot.buyer_demand_verified).toBe(false);
+  expect(snapshot.write_actions_enabled).toBe(false);
+  const rows=snapshot.opportunities.filter(row => row.action_hints.market_opportunity_id===selection.market_opportunity_id);
+  expect(rows).toHaveLength(1);
+  expect(rows[0].actor_id).toBe(owner.user_id);
+  expect(rows[0].action_hints).toMatchObject(selection);
+  expect(rows[0].action_hints).toMatchObject({loss_stage:"qualified",loss_count:12,lead_count:40,advisory_only:true,budget_minor:0,external_writes:false,buyer_demand_verified:false,scope:"BUSINESS"});
+  const hints=rows[0].action_hints;
+  expect(hints.review_key).toBe(`market:${hints.market_evidence_id}:${hints.market_opportunity_id}:${hints.market_review_revision}:${hints.loss_stage}:${hints.loss_count}:${hints.lead_count}`);
+  return hints;
+};
 
 // UI contract fixture when running the canonical five-browser matrix.
 // The same scenario can run against the actual API with only its public
@@ -68,11 +103,12 @@ test("owner reads scoped public market evidence without inventing buyer demand",
       {env:{...process.env,PYTHONPATH:path.resolve("..")},encoding:"utf8"}).trim().split("\n").at(-1));
     await openSection("Реклама");
     const market = page.getByRole("region", {name:"Наблюдения открытого рынка"});
-    await market.getByRole("button", {name:"Показать наблюдения"}).click();
+    const firstMarket = await readMarket(page, market);
     const choose = market.getByLabel("Выберите приоритетную тему исследования");
     await expect(choose.locator("option")).toHaveCount(3);
     await expect(market.getByRole("button",{name:"Сохранить гипотезу через DecisionCore"})).toHaveCount(0);
-    await choose.selectOption(selection.market_opportunity_id);
+    const hints = marketHints(firstMarket, selection, owner);
+    await chooseExact(choose, owner.user_id, hints);
     const selectedSource = providerKind === "ted" ? "https://ted.europa.eu/en/notice/30945-2017/html" : "https://github.com/example/appointments";
     await expect(market.getByText("Выбранный источник: " + selectedSource)).toBeVisible();
     const completed = page.waitForResponse(r => r.url().endsWith("/api/actions/execute") && r.request().postDataJSON().action_type === "growth_strategy_generate@v1");
@@ -80,12 +116,15 @@ test("owner reads scoped public market evidence without inventing buyer demand",
     const receipt = await completed;
     expect(receipt.status()).toBe(200);
     expect((await receipt.json()).status).toBe("verified");
-    expect(receipt.request().postDataJSON().payload.goal).toMatchObject(selection);
+    expect(receipt.request().postDataJSON().payload.goal).toEqual({...selection,constraints:[hints.review_key]});
+    const key="market-funnel-"+createHash("sha256").update(hints.review_key).digest("hex");
+    expect(receipt.request().headers()["x-action-id"]).toBe(key);
+    expect(receipt.request().headers()["x-idempotency-key"]).toBe(key);
     await expect(market.getByRole("status")).toContainText("Гипотеза сохранена");
     await page.reload();
     await openSection("Реклама");
-    await market.getByRole("button",{name:"Показать наблюдения"}).click();
-    await choose.selectOption(selection.market_opportunity_id);
+    const reread = await readMarket(page, market);
+    await chooseExact(choose, owner.user_id, marketHints(reread, selection, owner));
     await expect(market.getByRole("status")).toContainText("Гипотеза сохранена");
     await choose.selectOption({label:(providerKind === "ted" ? "https://ted.europa.eu/en/notice/30946-2017/html" : "https://github.com/example/newer") + " — customer_need"});
     await expect(market.getByRole("button",{name:"Сохранить гипотезу через DecisionCore"})).toBeVisible();
@@ -171,6 +210,50 @@ test("owner reads scoped public market evidence without inventing buyer demand",
   await input.fill("appointment scheduling");
   await expect(button).toBeDisabled();
   await confirm.check();
+  // Local confirmation is still a real user gesture, not a provider action.
+  // An unrelated panel may reflow after pointerdown. Exercise the original
+  // target on the live form, without retrying its click or changing consent.
+  if (!info.project.use.hasTouch) {
+    await confirm.uncheck();
+    await expect(button).toBeDisabled();
+    // Keyboard activation stays explicit; a drag outside must not confirm.
+    await confirm.focus();
+    await confirm.press("Space");
+    await expect(confirm).toBeChecked();
+    await confirm.press("Space");
+    await expect(confirm).not.toBeChecked();
+    await confirm.scrollIntoViewIfNeeded();
+    const drag = await confirm.boundingBox();
+    expect(drag).toBeTruthy();
+    const viewport = page.viewportSize();
+    const from = {x:drag.x + drag.width/2,y:drag.y + drag.height/2};
+    const outsideY = drag.y > 10 ? drag.y - 8 : Math.min(viewport.height - 1,drag.y + drag.height + 8);
+    expect(outsideY < drag.y || outsideY > drag.y + drag.height).toBe(true);
+    await page.mouse.move(from.x,from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x,outsideY);
+    await page.mouse.up();
+    await expect(confirm).not.toBeChecked();
+    await expect(button).toBeDisabled();
+    expect(requests).toBe(0);
+    await confirm.scrollIntoViewIfNeeded();
+    await confirm.click({trial:true});
+    const initial = await confirm.boundingBox();
+    expect(initial).toBeTruthy();
+    const x = initial.x + initial.width / 2, y = initial.y + initial.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    try {
+      await card.evaluate(node => { node.style.transform = "translateY(96px)"; });
+      const shifted = await confirm.boundingBox();
+      expect(Math.abs(shifted.y - initial.y)).toBeGreaterThan(80);
+      await page.mouse.up();
+      await expect(confirm).toBeChecked();
+      await expect(button).toBeEnabled();
+    } finally {
+      await card.evaluate(node => { node.style.transform = ""; });
+    }
+  }
   await button.click();
   if (process.env.BAIOS_MARKET_BACKEND_FIXTURE !== "1") {
     await expect(card.getByRole("alert")).toContainText("Повтор проверит тот же запрос");
@@ -368,6 +451,8 @@ test("owner reads scoped public market evidence without inventing buyer demand",
       {market_opportunity_id:storedCandidate.opportunity.opportunity_id, market_review_revision:storedCandidate.revision, market_evidence_id:"older-evidence", market_source_url:storedCandidate.source.url},
       {market_opportunity_id:"ted-research", market_review_revision:revision(4), market_evidence_id:"ted-evidence", market_source_url:"https://ted.europa.eu/en/notice/30945-2017/html"}
     ];
+    const hintsFor = row => ({...row,advisory_only:true,budget_minor:0,external_writes:false,buyer_demand_verified:false,scope:"BUSINESS",loss_stage:"qualified",loss_count:12,lead_count:40,minimum_sample:30,
+      research_focus:"customer_need",review_key:`market:${row.market_evidence_id}:${row.market_opportunity_id}:${row.market_review_revision}:qualified:12:40`});
     await page.route("**/api/business-workspace/acquisition/market-observations", route => route.fulfill({json:{
       tenant_id:owner.tenant_id,business_id:owner.business_id,buyer_demand_verified:false,write_actions_enabled:false,
       observations:candidates.map(row => row.market_evidence_id === "ted-evidence" ? ({
@@ -381,31 +466,32 @@ test("owner reads scoped public market evidence without inventing buyer demand",
           evidence:{not_customer_count:true,stars:12,forks:3,open_issues:1}}]})),
       opportunities:candidates.map(row => ({actor_id:owner.user_id,title:"Проверить причины потерь",mechanism:"12 из 40 лидов",expected_impact:"Эффект неизвестен",
         saved_hypothesis_ids:saved.has(row.market_evidence_id) ? ["canonical-hypothesis"] : [],
-        action_hints:{...row,advisory_only:true,budget_minor:0,external_writes:false,buyer_demand_verified:false,scope:"BUSINESS",loss_count:12,lead_count:40,minimum_sample:30,
-          research_focus:"customer_need",review_key:"market:"+row.market_evidence_id}}))
+        action_hints:hintsFor(row)}))
     }}));
     await page.route("**/api/actions/execute", async route => {
       const body=route.request().postDataJSON();
       expect(body.action_type).toBe("growth_strategy_generate@v1");
       const expected = growthRequests === 0 ? candidates[1] : candidates[2];
       expect(body.payload.goal).toEqual({market_evidence_id:expected.market_evidence_id,market_opportunity_id:expected.market_opportunity_id,
-        market_review_revision:expected.market_review_revision,constraints:["market:"+expected.market_evidence_id]});
+        market_review_revision:expected.market_review_revision,constraints:[hintsFor(expected).review_key]});
       expect(route.request().headers()["x-action-id"]).toBe(route.request().headers()["x-idempotency-key"]);
-      expect(route.request().headers()["x-idempotency-key"]).toMatch(/^market-funnel-[a-f0-9]{64}$/);
+      expect(route.request().headers()["x-idempotency-key"]).toBe("market-funnel-"+createHash("sha256").update(hintsFor(expected).review_key).digest("hex"));
       growthRequests++;
       saved.add(expected.market_evidence_id);
       return route.abort("connectionreset"); // worker committed; only durable readback can confirm
     });
     await openSection("Реклама");
     const market=page.getByRole("region",{name:"Наблюдения открытого рынка"});
-    await market.getByRole("button",{name:"Показать наблюдения"}).click();
+    const snapshot = await readMarket(page, market);
+    const choose = market.getByLabel("Выберите приоритетную тему исследования");
+    await expect(choose.locator("option")).toHaveCount(4);
     await expect(market.getByRole("button",{name:"Сохранить гипотезу через DecisionCore"})).toHaveCount(0);
-    await market.getByLabel("Выберите приоритетную тему исследования").selectOption(storedCandidate.opportunity.opportunity_id);
+    await chooseExact(choose, owner.user_id, marketHints(snapshot, {market_opportunity_id:candidates[1].market_opportunity_id,market_review_revision:candidates[1].market_review_revision,market_evidence_id:candidates[1].market_evidence_id}, owner));
     await expect(market.getByText("Выбранный источник: https://github.com/example/appointments")).toBeVisible();
     await market.getByRole("button",{name:"Сохранить гипотезу через DecisionCore"}).click();
     await expect(market.getByRole("status")).toContainText("Гипотеза сохранена");
     expect(growthRequests).toBe(1);
-    await market.getByLabel("Выберите приоритетную тему исследования").selectOption("ted-research");
+    await chooseExact(choose, owner.user_id, hintsFor(candidates[2]));
     await expect(market.getByText("Выбранный источник: https://ted.europa.eu/en/notice/30945-2017/html")).toBeVisible();
     await expect(market.getByText(/TED · опубликованных извещений/)).toBeVisible();
     await market.getByRole("button",{name:"Сохранить гипотезу через DecisionCore"}).click();

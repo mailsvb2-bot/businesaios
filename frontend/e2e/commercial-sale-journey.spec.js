@@ -89,7 +89,7 @@ async function exerciseSale(page, info, finalApproval, phase) {
   };
   const offer = {
     offer_id: "basic", catalog_id: "catalog-fixture", program_id: program.id,
-    amount_minor: 89000, currency: "RUB", fingerprint: "trusted-catalog-fingerprint"
+    amount_minor: 89000, currency: "RUB", fingerprint: "b".repeat(64)
   };
   const created = [];
   let completionMode="exact";
@@ -143,13 +143,28 @@ async function exerciseSale(page, info, finalApproval, phase) {
     status, contentType: "application/json", body: JSON.stringify(body)
   });
 
+  // This scenario substitutes only the synthetic sales-source transport.
+  // Its scoped catalog must advertise that same fixture capability; keep
+  // the real signed catalog response and every other capability unchanged.
+  if (phase === "experiment") await page.route("**/api/business-workspace/providers", async (route) => {
+    const owner = await ownerReady;
+    expect(route.request().headers()["x-api-key"]).toBe(owner.owner_session.api_key);
+    const response = await route.fetch();
+    expect(response.status()).toBe(200);
+    const catalog = await response.json();
+    expect(catalog).toMatchObject({tenant_id:owner.tenant_id,business_id:owner.business_id,
+      scope_source:"authenticated_owner_session"});
+    expect(typeof catalog.optional_reads?.sales_sources).toBe("boolean");
+    expect(typeof catalog.optional_reads?.communications).toBe("boolean");
+    return route.fulfill({response,json:{...catalog,optional_reads:{...catalog.optional_reads,sales_sources:true}}});
+  });
   await page.route("**/api/business-workspace/sales-sources*", async (route) => {
     const owner = await ownerReady;
     const source = new URL(route.request().url()).searchParams.get("source") || "channels";
     const view = (key, title, loss_stages) => ({
       key, title, kind: "channels", providers: [key], connected: true, read_confirmed: true,
       contacts: 10, deals: 10, funnel: { won: 0, lost: 3, open: 7, stale: 2, win_rate: 0,
-        stale_after_days: 14, basis: "highest_stage_reached", stage_conversion: [], loss_stages }
+        stale_after_days: 14, basis: "observed_stages", stage_conversion: [{from:"checkout",to:"won",reached:0,base:0,rate:null}], loss_stages }
     });
     expect(route.request().headers()["x-api-key"]).toBe(owner.owner_session.api_key);
     return json(route, { tenant_id: owner.tenant_id, business_id: owner.business_id,
@@ -241,8 +256,9 @@ async function exerciseSale(page, info, finalApproval, phase) {
     if (req.headers()["x-api-key"] === owner.owner_session.api_key) capturedAuthorization++;
     const path = new URL(req.url()).pathname;
     if (path.endsWith("/services") && req.method() === "GET")
-      return json(route, {tenant_id: owner.tenant_id, business_id: owner.business_id, booking_time_zone: "Europe/Moscow", offers_total: 1, slots_total: 0, booked_total: 0, slots: [],
-        offerings: [{id: "fixture-offering", title: "Универсальное предложение", format: "individual", quote: {offering_id: "fixture-offering", offer_id: "fixture-offering", catalog_id: "business_admin@v1", title: "Универсальное предложение", amount_minor: 150000, currency: "RUB", fingerprint: "a".repeat(64)}}]});
+      return json(route, {tenant_id: owner.tenant_id, business_id: owner.business_id, booking_time_zone: "Europe/Moscow", offers_total: 2, slots_total: 0, booked_total: 0, slots: [],
+        offerings: [{id: "fixture-offering", title: "Универсальное предложение", format: "individual", quote: {offering_id: "fixture-offering", offer_id: "fixture-offering", catalog_id: "business_admin@v1", title: "Универсальное предложение", amount_minor: 150000, currency: "RUB", fingerprint: "a".repeat(64)}},
+          {id:"blocked-offering",title:"Архивное направление",format:"individual",quote:null,quote_unavailable_reason:"commercial_scope_offering_unavailable"}]});
     if (path.endsWith("/qualification-experiments") && req.method() === "GET")
       return json(route, {tenant_id: owner.tenant_id, business_id: owner.business_id, experiments: forgedDraftReadback ?
         draftRows.map(row => ({...row, hypothesis: "Другая гипотеза при том же ID"})) : draftRows});
@@ -325,7 +341,7 @@ async function exerciseSale(page, info, finalApproval, phase) {
         expect(Object.keys(body).sort()).toEqual(["customer_id", "idempotency_key", "lead_id", "offering_id", "offer_fingerprint"].sort());
         expect(body).toMatchObject({customer_id: lead.customer_id, lead_id: lead.lead_id, offering_id: "fixture-offering", offer_fingerprint: "a".repeat(64)});
         const saved = {order_id: "offering-order-fixture", invoice_id: "offering-invoice-fixture", customer_id: lead.customer_id,
-          lead_id: lead.lead_id, program_id: null, offering_id: body.offering_id, offering_title: "Универсальное предложение", offer_id: body.offering_id,
+          lead_id: lead.lead_id, program_id: null, offering_id: body.offering_id, offering_title: "Универсальное предложение", offer_id: body.offering_id, offer_fingerprint: body.offer_fingerprint,
           currency: "RUB", amount_minor: 150000, paid_minor: 0, invoice_status: "issued", status: "active", provider_verified: false,
           strict_capture_verified: false, current_payment_eligible: false, checkout_supported: false, fulfilment_supported: false,
           payment_readiness_reason: "offering_payment_and_fulfilment_authority_unconfigured"};
@@ -333,15 +349,17 @@ async function exerciseSale(page, info, finalApproval, phase) {
         return json(route, created[1]);
       }
       expect(Object.keys(body).sort()).toEqual(
-        ["customer_id", "idempotency_key", "lead_id", "offer_id", "program_id"].sort());
+        ["customer_id", "idempotency_key", "lead_id", "offer_id", "program_id", "currency", "offer_fingerprint"].sort());
       expect(body.lead_id).toBe(lead.lead_id);
       expect(body.customer_id).toBe(lead.customer_id);
       expect(body.program_id).toBe(program.id);
       expect(body.offer_id).toBe(offer.offer_id);
+      expect(body.currency).toBe(offer.currency);
+      expect(body.offer_fingerprint).toBe(offer.fingerprint);
       const order = {
         order_id: "order-fixture", invoice_id: "invoice-fixture",
         customer_id: lead.customer_id, lead_id: lead.lead_id,
-        program_id: program.id, offer_id: offer.offer_id,
+        program_id: program.id, offer_id: offer.offer_id, offer_fingerprint: offer.fingerprint,
         currency: offer.currency, amount_minor: offer.amount_minor,
         paid_minor: 0, invoice_status: "issued",
         status: "active", provider_verified: false
@@ -422,6 +440,8 @@ async function exerciseSale(page, info, finalApproval, phase) {
     const funnel = page.getByLabel("Воронка продаж");
     await expect(funnel.getByText(/Приоритет проверки:.*3 закрытых отказов/)).toBeVisible();
     await expect(funnel.getByText(/не доказанная причина потери/)).toBeVisible();
+    await expect(funnel.getByText(/Выигранная сделка не подтверждает оплату/)).toBeVisible();
+    await expect(funnel.getByText("нет данных", {exact:true})).toBeVisible();
     const sourceButton = page.getByRole("button", { name: "Показать этот источник" });
     if (discoveryReady) {
       try {
@@ -785,6 +805,7 @@ async function exerciseSale(page, info, finalApproval, phase) {
   else await page.getByText("Открыть предложения и записи", {exact: true}).click();
   await expect(page.getByRole("heading", {name: "Предложения и записи"})).toBeVisible();
   if (await financeNav.isVisible()) await financeNav.click();
+  await expect(panel.getByLabel("Товар, услуга или опубликованная платная программа").locator('option[value="offering:blocked-offering"]')).toHaveAttribute("disabled","");
   await panel.getByLabel("Товар, услуга или опубликованная платная программа").selectOption("offering:fixture-offering");
   await panel.getByLabel("Предложение с проверенной серверной ценой").selectOption("fixture-offering");
   await submit.click();

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import atexit
 import os
 import shutil
 import sys
@@ -32,16 +33,35 @@ os.environ["BUSINESAIOS_TEST_RUN"] = "1"
 os.environ["BUSINESAIOS_TESTS_CONFTEST_LOADED"] = "1"
 os.environ["BUSINESAIOS_ALLOW_TEST_SQLITE_FALLBACK"] = "1"
 
-# Hermetic storage: runtime stores default to DATA_DIR (else "data"/".runtime_data"
-# under the repo). Point them at a per-process temp dir so the suite never writes
-# into the source tree; tests that need a specific dir still monkeypatch DATA_DIR.
-os.environ.setdefault("DATA_DIR", tempfile.mkdtemp(prefix="bai-test-data-"))
+def _remove_owned_temp_dir(directory: str, owner_pid: int) -> None:
+    # A forked child can inherit callbacks but must never remove its parent's
+    # test data. Remove only the directory this process actually created.
+    if os.getpid() == owner_pid:
+        try:
+            shutil.rmtree(directory)
+        except FileNotFoundError:
+            pass
+
+
+def _owned_temp_dir(prefix: str) -> str:
+    # On a hosted/self-hosted Actions runner, job-owned temp storage also
+    # allows the job lifecycle to clean up after abrupt process termination.
+    runner_temp = os.environ.get("RUNNER_TEMP") if os.environ.get("GITHUB_ACTIONS") == "true" else None
+    directory = tempfile.mkdtemp(prefix=prefix, dir=runner_temp if runner_temp and Path(runner_temp).is_dir() else None)
+    atexit.register(_remove_owned_temp_dir, directory, os.getpid())
+    return directory
+
+
+# Keep the process-owned directory through plugin teardown and child processes.
+# Honor explicitly supplied DATA_DIR without allocating or owning that path.
+if "DATA_DIR" not in os.environ:
+    os.environ["DATA_DIR"] = _owned_temp_dir("bai-test-data-")
 try:
     from hypothesis import settings as _hyp_settings
     from hypothesis.database import DirectoryBasedExampleDatabase as _HypDB
 
     _hyp_settings.register_profile(
-        "hermetic", database=_HypDB(tempfile.mkdtemp(prefix="bai-hypothesis-"))
+        "hermetic", database=_HypDB(_owned_temp_dir("bai-hypothesis-"))
     )
     _hyp_settings.load_profile("hermetic")
 except ImportError:  # pragma: no cover - hypothesis is optional

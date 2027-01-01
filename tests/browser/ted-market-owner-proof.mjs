@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {execFileSync} from "node:child_process";
 import {randomUUID} from "node:crypto";
 import {pathToFileURL} from "node:url";
 import path from "node:path";
@@ -91,6 +92,14 @@ for (const [name, engine, contextOptions] of [
     assert.equal(attempts,2);
     assert.equal(await card.getByRole("link",{name:"TED №30945-2017"}).getAttribute("href"),"https://ted.europa.eu/en/notice/30945-2017/html");
     assert.match(await card.innerText(),/Публикация: 2017-01-26\+01:00/);
+    const repo=path.resolve(process.env.PROOF_REPO), runtimeRoot=path.resolve(process.env.PROOF_RUNTIME);
+    execFileSync(process.env.PROOF_PYTHON||"python",["-m","tests.browser.seed_verified_cta_owner",runtimeRoot,owner.intake_id,owner.tenant_id,owner.business_id,owner.user_id],{cwd:repo,env:{...process.env,PYTHONPATH:repo},encoding:"utf8",timeout:60000});
+    await page.reload();
+    await openSection("ИИ");
+    await card.getByRole("button",{name:"Показать сохранённые наблюдения"}).click();
+    await card.getByLabel("Сохранённое наблюдение").selectOption(actual.evidence_id);
+    await card.getByText("Подтверждённое наблюдение · TED").waitFor({state:"visible"});
+    assert.equal(attempts,2,"history must not request the external source again");
     const qualify=card.getByRole("button",{name:"Сохранить для проверки"});
     assert.equal(await qualify.isEnabled(),false);
     await card.getByLabel("Цель проверки").selectOption("customer_need");
@@ -98,6 +107,7 @@ for (const [name, engine, contextOptions] of [
     await qualify.click();
     const saved=await save;
     assert.equal(saved.status(),200);
+    assert.deepEqual(saved.request().postDataJSON(), {evidence_id:actual.evidence_id,source_url:actual.records[0].url,research_focus:"customer_need",confirmed_research_candidate:true});
     const candidate=await saved.json();
     assert.equal(candidate.opportunity.source_kind,"public_procurement_notice");
     assert.equal(candidate.opportunity.expected_value_minor,null);

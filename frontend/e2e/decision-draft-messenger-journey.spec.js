@@ -22,7 +22,9 @@ test("owner reviews exact messenger draft without silently substituting another 
   const ledgerRoot = path.resolve(runtimeRoot,"runtime");
   if (process.env.BUSINESAIOS_HEADLESS_ROOT && path.resolve(process.env.BUSINESAIOS_HEADLESS_ROOT) !== ledgerRoot) throw Error("headless fixture must remain in isolated runtime");
   const python = process.env.BAIOS_E2E_PYTHON || "python";
-  let owner, draftMode = "line", sequence = 0, writes = 0, catalogRequests = 0;
+  let owner, draftMode = "line", sequence = 0, writes = 0, catalogRequests = 0, optionalReads;
+  const optionalRequests=[];
+  page.on("request",r=>{if(r.method()==="GET"&&/\/business-workspace\/(sales-sources|communications)$/.test(r.url()))optionalRequests.push(new URL(r.url()).pathname.split("/").at(-1));});
   let releaseCatalog, markCatalogHeld;
   const catalogGate = new Promise(resolve => { releaseCatalog = resolve; });
   const catalogHeld = new Promise(resolve => { markCatalogHeld = resolve; });
@@ -31,6 +33,7 @@ test("owner reviews exact messenger draft without silently substituting another 
   await page.route("**/api/business-workspace/providers", async route => {
     const initial = ++catalogRequests === 1;
     const response = await route.fetch(); const data = await response.json();
+    if(initial){optionalReads=data.optional_reads;expect(typeof optionalReads?.sales_sources).toBe("boolean");expect(typeof optionalReads?.communications).toBe("boolean");}
     data.providers = data.providers.map(row=>["telegram_bot","line_messaging","whatsapp_cloud"].includes(row.provider_key)
       ? {...row,connected:true,write_supported:true,approval_required:true,bound_secret_fields:row.transport_binding?.live_required_secrets||[]} : row);
     // Guarantee the signed handoff starts before its initial catalog is ready.
@@ -60,6 +63,32 @@ test("owner reviews exact messenger draft without silently substituting another 
   const headings = page.getByRole("button",{name:"Перейти к анализу и памяти"});
   const goal = page.getByRole("button",{name:"Разобрать цель",exact:true});
   const actionCenter = page.getByRole("region",{name:"Центр действий"});
+  // Seed the existing memory owner in this isolated run, then use an actual
+  // signed API read and the actual rendered page (not a mocked memory result).
+  const memoryGoal = "Synthetic verified memory " + slug;
+  requireQuietFixture(spawnSync(python,["-c",`import sys; from pathlib import Path; from application.memory.business_operating_memory import FileBusinessOperatingMemoryStore; root,tenant,business,goal=sys.argv[1:]; store=FileBusinessOperatingMemoryStore(root_dir=Path(root)/'business_operating_memory'); store.remember_execution(tenant_id=tenant,business_id=business,run_id='synthetic-memory-fixture',goal=goal,completed=True,stop_reason='goal_reached',final_feedback={},step_count=1,profile={},constraints={},signals=[],meta={},channel='headless',region='eu',product_name='BusinesAIOS')`,ledgerRoot,owner.tenant_id,owner.business_id,memoryGoal],{cwd:path.resolve(".."),timeout:15000,stdio:["ignore","pipe","pipe"]}));
+  if (!(await goal.isVisible())) {
+    const nav = page.getByRole("link",{name:"ИИ",exact:true});
+    if (await nav.isVisible()) await nav.click(); else await headings.click();
+  }
+  const memoryReads=[];
+  const onMemoryRequest=r=>{
+    if(r.method()==="POST"&&/\/business-memory\/(summary|recent-runs)$/.test(r.url()))memoryReads.push(r);
+  };
+  page.on("request",onMemoryRequest);
+  const refresh = page.getByRole("button",{name:"Обновить факты"});
+  await expect(refresh).toBeEnabled();
+  const memoryResponse=page.waitForResponse(r=>r.url().endsWith("/business-memory/summary")&&r.request().method()==="POST");
+  await refresh.click();
+  const memoryResult=await memoryResponse;expect(memoryResult.status()).toBe(200);
+  const memoryBody=await memoryResult.json();expect(memoryBody).toMatchObject({tenant_id:owner.tenant_id,business_id:owner.business_id,total_runs:1});
+  await expect(page.getByText("Последние решения · 1",{exact:true})).toBeVisible();
+  await page.getByText("Последние решения · 1",{exact:true}).click();
+  await expect(page.getByText(memoryGoal,{exact:true})).toBeVisible();
+  await expect(refresh).toBeEnabled();
+  page.off("request",onMemoryRequest);
+  expect(memoryReads.map(r=>new URL(r.url()).pathname)).toEqual(["/api/business-memory/summary"]);
+  expect(memoryReads[0].postDataJSON()).toEqual({tenant_id:owner.tenant_id,business_id:owner.business_id,recent_runs_limit:5});
   const handoff = async mode=>{
     draftMode=mode;
     if (!(await goal.isVisible())) {
@@ -74,7 +103,14 @@ test("owner reviews exact messenger draft without silently substituting another 
     if (mode === "line") { expect(catalogRequests).toBe(1); releaseCatalog(); }
     await expect(actionCenter).toBeVisible(); return data;
   };
+  const customerRead=page.waitForResponse(r=>r.request().method()==="GET"&&r.url().endsWith("/business-workspace/customers"));
   const line=await handoff("line").finally(releaseCatalog);
+  expect((await customerRead).status()).toBe(200);
+  await expect(page.getByText("Восстанавливаем кабинет и проверяем подключения…",{exact:true})).toHaveCount(0);
+  // The actual authenticated catalog is authoritative for optional initial
+  // reads, not failed HTTP status suppression. Both enabled and disabled
+  // configurations preserve the remaining owner workspace requests.
+  expect(optionalRequests.sort()).toEqual([...(optionalReads.sales_sources?["sales-sources"]:[]),...(optionalReads.communications?["communications"]:[])].sort());
   expect(line).toMatchObject({suggested_provider_key:"line_messaging",recipient:"U-exact-fixture"});
   await expect(actionCenter.getByLabel("Канал для действия")).toHaveValue("line_messaging");
   await expect(actionCenter.getByLabel("ID получателя",{exact:true})).toHaveValue("U-exact-fixture");

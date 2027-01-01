@@ -52,8 +52,8 @@ def _bind(items, key, value):
         items[key] = value if key not in items else items[key] if items[key] == value else None
 
 
-def touches(rows, *, business_id=None, tenant_id=None, include_crm_origin=False):
-    slots, campaigns, candidates = {}, {}, []
+def touches(rows, *, business_id=None, tenant_id=None, include_crm_origin=False, include_source_time=False):
+    slots, campaigns, candidates, source_times = {}, {}, [], {}
     for raw, p in scoped_rows(rows, business_id=business_id, tenant_id=tenant_id):
         step, cid, sid, at = p.get("step"), p.get("promotion_id"), p.get("slot_id"), _ms(raw)
         if step == "slot_opened" and p.get("offering_id"):
@@ -75,11 +75,13 @@ def touches(rows, *, business_id=None, tenant_id=None, include_crm_origin=False)
                     _bind(campaigns, cid, None)
                     continue
             _bind(campaigns, cid, (sid, p.get("channel"), p.get("source_token"), off, direction, p.get("scope_type"), selection))
+            if include_source_time and cid:
+                source_times.setdefault(cid, at if at > 0 else None)
         elif cid in campaigns and step in ("promotion_opened", "booked") and p.get("customer_id"):
-            candidates.append((at, p))
+            candidates.append((at, p, source_times.get(cid)))
     token_counts = Counter(binding[2] for binding in campaigns.values() if binding)
     out = []
-    for at, p in candidates:
+    for at, p, source_saved_at in candidates:
         cid = p["promotion_id"]
         binding = campaigns.get(cid)
         if not binding:
@@ -99,6 +101,7 @@ def touches(rows, *, business_id=None, tenant_id=None, include_crm_origin=False)
                         kind="booked" if p["step"] == "booked" else "opened", at_ms=at, source_token=token,
                         offering_id=off, direction_id=direction, scope_type=scope, business_id=business_id,
                         commercial_scope=asdict(selection) if selection else None,
+                        **({"source_saved_at_ms": source_saved_at} if include_source_time else {}),
                         **({"crm_origin": p["crm_origin"]} if include_crm_origin and p.get("step") == "promotion_opened" and "crm_origin" in p else {})))
     return out
 
@@ -197,14 +200,14 @@ def attribute(booking_rows: Iterable[Row], sales_rows: Iterable[Row], *, campaig
 
 
 
-def _publication_candidates(admin_rows, booking_rows, scope, base_url):
+def _publication_candidates(admin_rows, booking_rows, scope, base_url, *, jobs=None, observed_touches=None):
     from application.business_flows import ad_proposals, promotions
 
     admin = scoped_rows(admin_rows, **scope)
     drafts = ad_proposals.replay([p for _, p in admin], business_id=scope["business_id"])
     destinations, seen, publications = {}, defaultdict(list), defaultdict(list)
     if base_url:
-        for touch in touches(booking_rows, **scope):
+        for touch in observed_touches if observed_touches is not None else touches(booking_rows, **scope):
             if touch.get("commercial_scope"):
                 url = promotions.public_url(base_url, touch["source_token"])
                 _bind(destinations, url, (touch["campaign_id"], touch["commercial_scope"]))
@@ -215,16 +218,28 @@ def _publication_candidates(admin_rows, booking_rows, scope, base_url):
         versions = {p.get("url") for _, p in history if p.get("step") == "ad_drafted"}
         facts = [(at, p, p.get("publication") or {}) for at, p in history if p.get("step") in {"ad_publish_authorized", "ad_publication_checked"}]
         ids = {str(v.get("provider_object_id") or "") for _, _, v in facts if v.get("provider_object_id")}
-        verified = [at for at, _, v in facts if v.get("status") == "verified" and v.get("provider_object_id")]
-        auth = [at for at, p, v in facts if p.get("step") == "ad_publish_authorized" and p.get("provider") == "yandex_direct" and p.get("gateway") == "bootstrap.ads_write_gateway.submit_reviewed_ad_publication" and v.get("provider_object_id")]
+        def authorized(p, v):
+            return (p.get("step") == "ad_publish_authorized" and p.get("provider") == "yandex_direct"
+                    and p.get("gateway") == "bootstrap.ads_write_gateway.submit_reviewed_ad_publication" and v.get("provider_object_id"))
+        def confirmed(p, v):
+            return p.get("step") in {"ad_publish_authorized", "ad_publication_checked"} and v.get("status") == "verified" and v.get("provider_object_id")
+        verified = [at for at, p, v in facts if confirmed(p, v)]
+        auth = [at for at, p, v in facts if authorized(p, v)]
         chosen = next(iter(targets)) if len(targets) == 1 else None
         valid = chosen and all(chosen) and versions == {draft.url} and len(ids) == 1 and verified and auth and min(at for at,p in history if p.get("step") == "ad_target_selected") <= min(auth) <= min(verified) and (draft.publication or {}).get("status") == "verified"
+        publication = (min(verified), destinations.get(draft.url), seen[draft.url]) if valid else (None, None, [])
+        if jobs is not None and facts:
+            chronology = [p.get("step") for _, p in history]
+            authorized_indices = [i for i,(_,p) in enumerate(history) if authorized(p, p.get("publication") or {})]
+            verified_indices = [i for i,(_,p) in enumerate(history) if confirmed(p, p.get("publication") or {})]
+            ordered = (
+                valid and authorized_indices and verified_indices and all(at > 0 for at, _ in history)
+                and chronology.index("ad_drafted") < chronology.index("ad_target_selected") < min(authorized_indices) <= min(verified_indices)
+                and min(at for at,p in history if p.get("step") == "ad_drafted") <= min(at for at,p in history if p.get("step") == "ad_target_selected")
+            )
+            jobs[draft.draft_id] = (draft.url, {(t[0], oid) for t in targets for oid in ids},
+                                   publication if ordered else (None, None, []), max(at for at, _ in history))
         for target in targets:
-            if valid:
-                first = min(verified)
-                publication = (first, destinations.get(draft.url), seen[draft.url])
-            else:
-                publication = (None, None, [])  # conflict affects every historical target, not just current target
             publications[target[:2]].append(publication)
     return publications
 

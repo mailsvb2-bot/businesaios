@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from decimal import Decimal
 from typing import Any
 
@@ -9,7 +9,6 @@ from config.reward_bridge_policy import RewardBridgePolicy
 from config.strategic_growth_policy import (
     ExperimentsServicePolicy,
     GrowthSignalsPolicy,
-    GrowthStrategyServicePolicy,
 )
 from core.creative_intelligence.models import (
     CreativeIntelligenceSnapshot,
@@ -22,8 +21,7 @@ from core.experiments.service import build_empty_result
 from core.experiments.types import Experiment
 from core.finance.strategic.scenarios.scenario_catalog_data import scenario_definitions
 from core.governance.evaluators.profit_metrics import ProfitMetricsService
-from core.growth.strategy.contracts import GrowthHypothesisV1, GrowthSignalV1
-from core.growth.strategy.service import _default_steps
+from core.growth.strategy.contracts import ExperimentSpecV1, GrowthSignalV1
 from core.growth.strategy.signals import build_signals
 from core.reward_bridge.future_value_builder import build_future_value
 from core.reward_bridge.immediate_reward_builder import build_immediate_reward
@@ -76,27 +74,21 @@ def test_build_empty_result_uses_service_policy_defaults() -> None:
     assert result.rollout_decision == RolloutDecision.HOLD
 
 
-def test_default_steps_uses_growth_strategy_policy() -> None:
-    h = GrowthHypothesisV1(
-        hypothesis_id="h1",
-        created_ms=1,
-        tenant_id="t1",
-        stage="retention",
-        channel="meta_ads",
-        title="title",
-        mechanism="mechanism",
-        expected_impact="impact",
-        effort="low",
-        risk="low",
-    )
-    policy = GrowthStrategyServicePolicy(
-        base_steps=("base one", "base two"),
-        paid_channel_creative_step="creative pack",
-        retention_segment_step="segment users",
-        paid_channels=("meta_ads",),
-    )
-    steps = _default_steps(h, policy=policy)
-    assert steps == ("base one", "segment users", "creative pack", "base two")
+def test_historical_growth_experiment_remains_readable_but_is_not_canonical_plan(tmp_path) -> None:
+    from core.events.event_types import GROWTH_EXPERIMENT_CREATED
+    from core.experiments.repositories.event_store_repository import EventStoreExperimentRepository
+    from runtime.platform.event_store.sqlite_event_store import SqliteEventStore
+
+    legacy = ExperimentSpecV1(experiment_id="historical-exp", tenant_id="t1", hypothesis_id="h1", created_ms=1,
+                              name="Legacy strategy record", steps=("Observe baseline",))
+    with SqliteEventStore(str(tmp_path / "events.db")) as store:
+        store.append_event({"tenant_id":"t1", "timestamp_ms":1, "user_id":"owner",
+                            "event_type":GROWTH_EXPERIMENT_CREATED,
+                            "payload":{"schema_version":1,"business_id":"business-a","experiment":asdict(legacy)}})
+        [row] = store.iter_events(tenant_id="t1", start_ms=0, event_type=GROWTH_EXPERIMENT_CREATED)
+        assert ExperimentSpecV1(**{**row["payload"]["experiment"], "steps":tuple(row["payload"]["experiment"]["steps"]),
+                                  "guardrail_metrics":tuple(row["payload"]["experiment"]["guardrail_metrics"])}) == legacy
+        assert not EventStoreExperimentRepository(store, tenant_id="t1", business_id="business-a").list_all()
 
 
 def test_build_signals_uses_percentage_policy(monkeypatch) -> None:

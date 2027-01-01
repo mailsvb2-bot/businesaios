@@ -356,3 +356,22 @@ def test_owner_observation_replay_repairs_event_after_interrupted_first_append()
     assert repaired == replayed
     assert len(canonical.list_for_tenant(tenant_id="t1")) == 1
     assert len(tuple(event_store.iter_events(tenant_id="t1", event_type="business.process.observation.v1"))) == 1
+
+
+def test_rebuild_same_canonical_blueprint_keeps_first_persisted_baseline_and_time() -> None:
+    from dataclasses import replace
+
+    store = InMemoryEventStore()
+    _, opportunity, blueprint = _built(store)
+    ledger = CanonicalBlueprintLedger(store)
+    ledger.save(blueprint=blueprint, baseline=opportunity.baseline)
+    rebuilt = replace(blueprint, built_at=blueprint.built_at + timedelta(minutes=3))
+    ledger.save(blueprint=rebuilt, baseline=opportunity.baseline)
+    assert ledger.get(tenant_id="t1", business_id="b1", blueprint_id=blueprint.blueprint_id) == (blueprint, opportunity.baseline)
+    assert len(store.latest_events(tenant_id="t1", event_type="business.process.blueprint.v1", limit=20)) == 1
+    with pytest.raises(ValueError, match="blueprint_id_conflict"):
+        ledger.save(blueprint=replace(rebuilt, owner_goal="Different plan"), baseline=opportunity.baseline)
+    with pytest.raises(ValueError, match="blueprint_id_conflict"):
+        ledger.save(blueprint=rebuilt, baseline=replace(opportunity.baseline, window_end=opportunity.baseline.window_end + timedelta(days=1)))
+    with pytest.raises(ValueError, match="blueprint_id_conflict"):
+        ledger.save(blueprint=rebuilt, baseline=replace(opportunity.baseline, average_operational_risk=0.99))

@@ -77,6 +77,37 @@ def customer_booking_home(*, next_booking: str, open_count: int) -> str:
             "/my_programs — мои программы · /my_orders — мои заказы\n/export_data — мои данные · /delete_my_data — удалить данные")
 
 
+def customer_booking_page(rows, page: int, *, mine: bool, format_slot, ref, markup, plain=False) -> tuple[str, dict]:
+    size = 2 if plain else 6
+    pages = max(1, (len(rows) + size - 1) // size)
+    if not 0 <= page < pages:
+        route = "mine" if mine else "list"
+        return "Эта страница устарела. Откройте актуальный список.", markup([
+            [("Открыть список", f"bk:{route}:0")], [("🏠 Кабинет", "bk:home")]])
+    start = page * size
+    window = rows[start:start+size]
+    verb = "cancel" if mine else "book"
+    title = "🗓 Мои записи" if mine else "📅 Свободные слоты (записаться: /book N)"
+    lines = [f"{i}. {format_slot(slot)}" for i, slot in enumerate(window, start + 1)]
+    buttons = [[(f"{i}. {'Отменить' if mine else 'Записаться'} · {slot.title}"[:40],
+                  f"bk:{verb}:{ref(slot, operation=verb)}")] for i, slot in enumerate(window, start + 1)]
+    route = "mine" if mine else "list"
+    nav = [(label, f"bk:{route}:{target}") for label, target in (("⬅️ Назад", page-1), ("Далее ➡️", page+1)) if 0 <= target < pages]
+    cmd = "/my_bookings" if mine else "/slots"
+    fallback = " · ".join(f"{cmd} page:{target}" for target in (page-1, page+1) if 0 <= target < pages)
+    text = title + "\n\n" + ("\n".join(lines) or "Пока пусто.") + f"\nСтраница {page+1}/{pages}"
+    if fallback:
+        text += "\n" + fallback
+    return text, markup(buttons + ([nav] if nav else []) + [[("🏠 Кабинет", "bk:home")]])
+
+
+
+def private_booking_plain_reply(body, text, markup):
+    if body.get("_booking_plain") and markup:
+        return text + "\n\nОтправьте код действия отдельным сообщением:\n" + "\n".join(f'{button["text"][:40]}: {button["callback_data"]}' for row in markup.get("inline_keyboard", []) for button in row), None
+    return text, markup
+
+
 def plain_channel_menu(*, channel: str, role: str, is_admin: bool = False) -> dict:
     """Provider-neutral UI, safe for VK/MAX without claiming unsupported buttons.
 

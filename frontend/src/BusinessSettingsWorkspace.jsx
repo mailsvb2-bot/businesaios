@@ -64,6 +64,7 @@ function OrganizationCard({ settings, apiBase, apiKey, postJson, onSaved }) {
 
 function CanonicalParameters({ settings }) {
   const ops = Object.entries(settings.operational_settings || {});
+  const legacy = Object.entries(settings.legacy_tenant_operational_settings || {});
   const alerts = settings.notifications || [];
   return (
     <div className="canonical-parameters">
@@ -79,6 +80,7 @@ function CanonicalParameters({ settings }) {
       <h3>Операционные настройки</h3>
       {ops.length ? <ul>{ops.map(([k, v]) => <li key={k}><code>{k}</code> = {v}</li>)}</ul>
         : <p className="muted-text">Операционных настроек пока нет.</p>}
+      {legacy.length > 0 && <><h3>Исторические настройки организации</h3><p className="muted-text">Не привязаны к этому бизнесу и не подтверждают его текущую конфигурацию.</p><ul>{legacy.map(([k,v]) => <li key={k}><code>{k}</code> = {v}</li>)}</ul></>}
     </div>
   );
 }

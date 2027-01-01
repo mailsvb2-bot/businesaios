@@ -15,7 +15,7 @@ def test_explicit_worker_entrypoint_preserves_canonical_boot_and_effect(tmp_path
     for mode in ("old", "new"):
         root = tmp_path / mode
         root.mkdir()
-        env = {**_clean_test_environment(), "APP_ENV": "dev", "ENV": "dev", "RUN_MODE": "demo",
+        env = {**_clean_test_environment(root), "APP_ENV": "dev", "ENV": "dev", "RUN_MODE": "demo",
                "STORAGE_BACKEND": "sqlite", "DATA_DIR": str(root), "BUSINESAIOS_DATA_DIR": str(root),
                "BUSINESAIOS_HOME": str(root / "home"), "RUNTIME_DIR": str(root / "runtime"),
                "TENANT_ID": "stage33-parity", "BUSINESAIOS_ALLOW_NETWORK": "0",

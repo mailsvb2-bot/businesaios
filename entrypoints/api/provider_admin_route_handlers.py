@@ -84,12 +84,11 @@ class ProviderAdminRouteHandlers:
         )
         selected = str(customer_id or '').strip()
         rows = [] if registry is None else [
-            {**asdict(customer), 'status': customer.status.value, 'identities': [
+            {**asdict(record.customer), 'status': record.customer.status.value, 'identities': [
                 {**asdict(identity), 'status': identity.status.value}
-                for identity in registry.get_customer(tenant_id=tenant_id, business_id=business_id, customer_id=customer.customer_id).identities
-                if identity.status.value == 'active'
+                for identity in record.identities if identity.status.value == 'active'
             ]}
-            for customer in registry.list_customers(tenant_id=tenant_id, business_id=business_id)
+            for record in registry.list_customer_records(tenant_id=tenant_id, business_id=business_id)
         ]
         rows.sort(key=lambda row: (-int(row.get('updated_at_ms') or 0), str(row.get('customer_id') or '')))
         result = {'tenant_id': tenant_id, 'business_id': business_id, 'customers': rows, 'count': len(rows)}
@@ -116,11 +115,12 @@ class ProviderAdminRouteHandlers:
         from application.business_flows.projection import flow_rows
         keys = sales_source_provider_keys()
         catalog = list(self.list_provider_catalog(tenant_id=tenant_id, business_id=business_id).get('providers') or [])
-        rows = [] if self.customer_event_store is None else flow_rows(self.customer_event_store, tenant_id=tenant_id, business_id=business_id, event_type='sales_pipeline@v1')
+        import time
+
+        now = int(time.time() * 1000)
+        rows = [] if self.customer_event_store is None else [(ts,p) for ts,p in flow_rows(self.customer_event_store, tenant_id=tenant_id, business_id=business_id, event_type='sales_pipeline@v1', strict=True) if ts <= now]
         st = sales.replay([payload for _, payload in rows])
         connected = [str(p.get('provider_key')) for p in catalog if p.get('connected') and p.get('provider_key') in keys['channels']]
-        import time
-        now = int(time.time() * 1000)
         sources = [{**sales_center.channel_source(leads=st.leads, last_fact_ms=rows[-1][0] if rows else None, connected_channels=connected),
                     'funnel': sales_center.pipeline_funnel(rows, now_ms=now)}]
         for provider in (p for p in catalog if p.get('provider_key') in keys['crm']):
@@ -148,8 +148,8 @@ class ProviderAdminRouteHandlers:
             st = sales.replay(facts)
         except Exception:
             return {'available': False, 'leads': []}
-        leads = cockpit_sales.customer_sales_view(st, list(customer.get('identities') or []), now_ms=int(time.time() * 1000))
-        from application.decisioning.authenticated_command import durable_experiment_owner
+        leads = [row for row in cockpit_sales.customer_sales_view(st, list(customer.get('identities') or []), now_ms=int(time.time() * 1000)) if sales_ai.customer_bound(self.customer_event_store, tenant_id, business_id, customer.get('customer_id'), st.leads[row['lead_id']])]
+        from application.organization.projector import durable_experiment_owner
         provider = sales_ai.provider_key()
         owner = durable_experiment_owner(self.customer_event_store, tenant_id, business_id, actor_id)
         for row in leads:
@@ -203,7 +203,7 @@ class ProviderAdminRouteHandlers:
         connected = [str(row.get('provider_key') or '') for row in self.list_provider_catalog(tenant_id=tenant_id, business_id=business_id).get('providers', ()) if row.get('connected')]
         for provider_key in sorted(filter(None, connected)):
             try:
-                jobs = {str(job.get('job_id') or ''): job for job in self.list_provider_queue_jobs(tenant_id=tenant_id, business_id=business_id, provider_key=provider_key, limit=limit).get('jobs', ())}
+                jobs = {str(job.get('job_id') or ''): job for job in self.list_provider_queue_jobs(tenant_id=tenant_id, business_id=business_id, provider_key=provider_key, limit=limit, view='recovery').get('jobs', ())}
                 history = list(self.list_provider_sync_history(tenant_id=tenant_id, business_id=business_id, provider_key=provider_key, limit=limit).get('history', ()))
             except Exception:  # noqa: BLE001 - one broken provider must not hide the others
                 errors.append(provider_key)
@@ -236,7 +236,7 @@ class ProviderAdminRouteHandlers:
         service = self._service(business_id)
         connected = {str(row.get('provider_key')) for row in self.list_provider_catalog(tenant_id=tenant_id, business_id=business_id).get('providers', ()) if row.get('connected')}
         providers = {key: (service.list_provider_sync_history(tenant_id=tenant_id, business_id=business_id, provider_key=key, limit=communications_center.COMMS_LIMIT),
-                           service.list_provider_queue_jobs(tenant_id=tenant_id, business_id=business_id, provider_key=key, limit=communications_center.COMMS_LIMIT))
+                           service.list_provider_queue_jobs(tenant_id=tenant_id, business_id=business_id, provider_key=key, limit=communications_center.COMMS_LIMIT, view='communications'))
                      for key in sorted(MESSAGING_GUARDED_WRITE_PROVIDER_KEYS & connected)}
         messages = MessageProjector(self.customer_event_store).list_for_business(tenant_id=tenant_id, business_id=business_id) if self.customer_event_store is not None else ()
         from interfaces.web.chat_widget.runner_components import web_chat_delivery_status
@@ -391,7 +391,7 @@ class ProviderAdminRouteHandlers:
             _reject(booking_action and (line_text_message(provider_payload) if provider_key == "line_messaging" else message).startswith(starts) and binding is None, kind+'_approval_context_missing')
             if binding is not None:
                 _reject(not booking_action, kind+'_approval_decision_mismatch')
-                from application.business_flows.bookings import validate_approved_reminder
+                from application.business_flows.event_notifications import validate_approved_reminder
                 validate_approved_reminder(self.customer_event_store, tenant_id, business_id, provider_key, provider_payload, binding, notice=kind=='booking_notice')
         followup = completion.get('sales_followup')
         _reject(getattr(decision, 'action', '') == 'sales_pipeline@v1' and archived_payload.get('op') in {'followup_dispatch', 'crm_followup'} and followup is None, 'sales_followup_approval_context_missing')
@@ -418,9 +418,9 @@ class ProviderAdminRouteHandlers:
         return {approval_id: disposition(provider_key, histories.get(provider_key, {}).get(job_id)) for approval_id, (provider_key, job_id) in identities.items()}
     def tick_provider_sync_queue(self, *, tenant_id: str, worker_id: str = 'provider-runtime-worker') -> dict[str, Any]:
         return self._service('default-business').tick_provider_sync_queue(tenant_id=tenant_id, worker_id=worker_id)
-    def list_provider_queue_jobs(self, *, tenant_id: str, business_id: str | None = None, provider_key: str, limit: int = 50) -> dict[str, Any]:
+    def list_provider_queue_jobs(self, *, tenant_id: str, business_id: str | None = None, provider_key: str, limit: int = 50, view: str = "due") -> dict[str, Any]:
         service_business_id = str(business_id or 'default-business').strip()
-        rows = self._service(service_business_id).list_provider_queue_jobs(tenant_id=tenant_id, business_id=business_id, provider_key=provider_key, limit=limit)
+        rows = self._service(service_business_id).list_provider_queue_jobs(tenant_id=tenant_id, business_id=business_id, provider_key=provider_key, limit=limit, view=view)
         return {'tenant_id': tenant_id, 'business_id': business_id, 'provider_key': provider_key, 'jobs': list(rows)}
     def list_provider_sync_history(self, *, tenant_id: str, business_id: str, provider_key: str, limit: int = 50) -> dict[str, Any]:
         rows = self._service(business_id).list_provider_sync_history(tenant_id=tenant_id, business_id=business_id, provider_key=provider_key, limit=limit)

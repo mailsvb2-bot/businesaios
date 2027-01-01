@@ -18,12 +18,14 @@ from runtime.state.state_conflict_resolution import (
 )
 from runtime.state.state_conflict_resolver import StateConflictResolver
 from runtime.state.state_contract import (
+    PROVIDER_EVIDENCE_IDS_META,
     StateAuditTrailPort,
     StateDeltaLogPort,
     StateObservation,
     StateSnapshotStorePort,
     StateSynthesisRequest,
     StateSynthesizedSnapshot,
+    provider_evidence_ids,
 )
 from runtime.state.state_freshness_policy import NON_DECISION_FRESHNESS_STATUSES, StateFreshnessPolicy
 from runtime.state.state_identity import build_state_id
@@ -58,6 +60,19 @@ class StateSynthesisEngine:
                 tenant_id=request.tenant_id,
                 business_id=request.business_id,
             )
+
+        if base_snapshot is not None and (base_snapshot.tenant_id, base_snapshot.business_id) != (request.tenant_id, request.business_id):
+            raise ValueError("state synthesis base scope mismatch")
+        meta = dict(request.meta)
+        seen = provider_evidence_ids({} if base_snapshot is None else base_snapshot.meta)
+        added = provider_evidence_ids(meta) - seen
+        if added:
+            supplied = {ref.evidence_id for observation in request.observations for ref in observation.evidence_refs
+                        if ref.kind == "provider_observation" and ref.evidence_id == observation.meta.get("provider_evidence_id")}
+            if not added <= supplied or (base_snapshot is not None and request.now_ms <= base_snapshot.synthesized_at_ms):
+                raise ValueError("new provider evidence ledger entries require a new observation transition")
+        if seen or added:
+            meta[PROVIDER_EVIDENCE_IDS_META] = tuple(sorted(seen | added))
 
         resolution_by_path = validate_conflict_resolutions(request=request, base_snapshot=base_snapshot)
         grouped = self._group_observations(request.observations)
@@ -141,7 +156,7 @@ class StateSynthesisEngine:
                 "base_state_id": None if base_snapshot is None else base_snapshot.state_id,
                 "correlation_id": request.correlation_id,
             },
-            meta=dict(request.meta),
+            meta=meta,
         )
 
         snapshot = self.compactor.compact(snapshot)

@@ -79,11 +79,9 @@ def handle_growth_strategy_generate(
     with ExitStack() as locks:
         if mature_mode:
             from application.business_flows.sales_ai import authorization_serialization
-            from application.decisioning.authenticated_command import (
-                current_growth_advisory_hint,
-                durable_experiment_owner,
-            )
+            from application.decisioning.authenticated_command import current_growth_advisory_hint
             from application.lead.registry import commercial_cohort_serialization
+            from application.organization.projector import durable_experiment_owner
             from contracts.action_budget import allowed_growth_advisory_command
 
             locks.enter_context(authorization_serialization(event_store, tenant_id, shared=True))
@@ -95,7 +93,7 @@ def handle_growth_strategy_generate(
             service = GrowthStrategyService(event_store=event_store, llm=None, mature_fingerprint=body["goal"]["mature_qualification_fingerprint"])
         elif market_mode:
             market_id = body["goal"]["market_evidence_id"]
-            from application.decisioning.authenticated_command import durable_experiment_owner
+            from application.organization.projector import durable_experiment_owner
             from contracts.action_budget import allowed_growth_advisory_command
             from storage.evidence_wiring import build_canonical_evidence_store
             if not allowed_growth_advisory_command(ACTION_NAME, body) or not durable_experiment_owner(event_store, tenant_id, business_id, user_id):

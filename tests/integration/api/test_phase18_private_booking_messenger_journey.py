@@ -17,6 +17,7 @@ from application.business_autonomy.provider_messaging_binding import (
     private_program_account,
 )
 from application.business_flows import bookings as bk
+from application.business_flows import event_notifications as booking_delivery
 from application.business_flows import partners as pt
 from application.business_flows.projection import flow_payloads
 from application.lead.registry import LeadRegistry
@@ -225,7 +226,7 @@ def test_private_booking_text_and_delayed_delivery(channel, referral, tmp_path, 
                 assert post(fresh).status_code==200 and bk.replay(facts())["shared"].status=="open"
             assert pt.verified_referral_counts(facts(),partner_id)==(1,1,1)
         # Positive provider receipt on the same canonical native scheduler/queue, with read-only owner projection.
-        from application.business_flows.owner_booking_journey import booking_reminder_review
+        from application.business_flows.event_notifications import booking_reminder_review
         from runtime.business_autonomy.provider_sync_history import ProviderSyncHistory
         fact("b1",{"step":"slot_opened","slot_id":"accepted","title":"Accepted service","duration_min":60,"starts_at_ms":now+4*3600000})
         assert post("/slots").status_code==200
@@ -236,7 +237,7 @@ def test_private_booking_text_and_delayed_delivery(channel, referral, tmp_path, 
         assert post("/my_bookings").status_code==200 and "Напоминание" in fx.sent[-1]["text"]
         _,accepted_payload,accepted_binding=request_delivery(fx.sent[-1])
         accepted_job=enqueue(accepted_payload,accepted_binding)
-        assert accepted_job.queued and accepted_job.job_id==bk.native_reminder_job(accepted_slot,1440,"t","b1")[1]
+        assert accepted_job.queued and accepted_job.job_id==booking_delivery.native_reminder_job(accepted_slot,1440,"t","b1")[1]
         def review(slot):
             [row]=booking_reminder_review(store,"t","b1",[slot],facts(),now_ms=int(time.time()*1000),
                 read_history=ProviderSyncHistory().find_for_queue_jobs)

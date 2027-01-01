@@ -15,7 +15,8 @@ test("owner sees imported history only for the selected customer without overwri
     tenant_id, business_id, customers, timeline: { available: true, entries: [] },
     sales: { available: true, leads: [{ lead_id: "lead-" + name, name, channel: "vk", stage: "engaged",
       stage_label: "контакт установлен", closed: false, confirmed_result: null, owner: "",
-      next_action, notes: [], imported_history: history }] }
+      next_action, notes: [], imported_history: history }, {lead_id:"closed-" + name,name:"Закрыто "+name,channel:"vk",stage:"won",
+      stage_label:"купил",closed:true,confirmed_result:null,recorded_result:"won",notes:[]}] }
   });
   const reply = (route, body) => route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
   await page.route("**/api/**", async route => {
@@ -67,5 +68,6 @@ test("owner sees imported history only for the selected customer without overwri
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await expect(page.getByText("Устаревший ответ Анны", {exact:true})).toHaveCount(0);
   await expect(page.getByText("История ClientPlatform: прежний контакт Анны", {exact:true})).toBeVisible();
+  await expect(page.getByText("Отмечено в CRM: сделка выиграна; платёж не проверен", {exact:true})).toBeVisible();
   await expect(page.getByText("Подтверждённый результат: оплата получена", {exact:true})).toHaveCount(0);
 });

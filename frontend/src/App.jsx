@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { AcquisitionPlanner } from "./AcquisitionPlanner.jsx";
 import { AdvertisingStudioWorkspace } from "./AdvertisingStudioWorkspace.jsx";
 import { BusinessIntelligencePanel, OwnerStartDashboard } from "./BusinessIntelligencePanel.jsx";
+import { readBusinessMemory } from "./businessIntelligenceRead.js";
 import { BusinessDiscoveryPanel } from "./BusinessDiscoveryPanel.jsx";
 import { EventLandingWorkspace } from "./EventLandingWorkspace.jsx";
 import { ServiceOperationsWorkspace } from "./ServiceOperationsWorkspace.jsx";
@@ -12,7 +13,7 @@ import { SupportCasesWorkspace } from "./SupportCasesWorkspace.jsx";
 import { ProgramPublicationWorkspace, PROVIDER_FOR_CHANNEL } from "./ProgramPublicationWorkspace.jsx";
 import { CommercialSalesWorkspace } from "./CommercialSalesWorkspace.jsx";
 import { DeferredWorkspacePanel, useDeferredWorkspaceGeneration } from "./DeferredWorkspacePanel.jsx";
-import { createInitialOwnerRead, settleOwnerBootstrapReads, createOwnerReadGeneration, responseMatchesOwnerScope } from "./initialOwnerReads.js";
+import { createInitialOwnerRead, settleOwnerBootstrapReads, createOwnerReadGeneration, responseMatchesOwnerScope, shouldReadOptionalOwnerView } from "./initialOwnerReads.js";
 import { DiscoverBuildMeasurePanel } from "./DiscoverBuildMeasurePanel.jsx";
 import { openNextStepWorkflow } from "./intelligenceNextSteps.js";
 import { rememberDirectOAuthIntake, readDirectOAuthIntake, forgetDirectOAuthIntake } from "./directOAuthNavigation.js";
@@ -533,6 +534,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       const payload = await getJson(workspaceUrl, authHeaders);
       if (!current()) { if (active) return []; throw Error("owner_read_superseded"); }
       verifyOwnerRead(payload);
+      read.availability = payload.optional_reads;
       const rows = Array.isArray(payload.providers) ? payload.providers : [];
       setCatalog(rows);
       setWebChatDelivery(payload.web_chat_delivery && typeof payload.web_chat_delivery === "object" ? payload.web_chat_delivery : null);
@@ -608,6 +610,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const refreshSalesSources = async (source = "", active = null) => {
     if (!apiKey) { setSalesSources(null); return null; }
     const current = beginOwnerRead("sales-sources", active || undefined);
+    if (!shouldReadOptionalOwnerView(catalogReadRef.current, customerScope, "sales_sources", !!active)) { if (current()) setSalesSources(null); return null; }
     try {
       const payload = await getJson(`${salesSourcesUrl}${source ? `?source=${encodeURIComponent(source)}` : ""}`, authHeaders);
       if (!current()) return null;
@@ -624,6 +627,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const refreshCommunications = async (active = null) => {
     if (!apiKey) { setCommunications(null); return null; }
     const current = beginOwnerRead("communications", active || undefined);
+    if (!shouldReadOptionalOwnerView(catalogReadRef.current, customerScope, "communications", !!active)) { if (current()) setCommunications(null); return null; }
     try {
       const payload = await getJson(communicationsUrl, authHeaders);
       if (!current()) return null;
@@ -1215,16 +1219,22 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const loadBusinessIntelligence = useCallback(async (initial = false) => {
     if (!apiKey) return { analytics: null, memory: null, recentRuns: [], errors: ["session"] };
     const ownerScope = { tenant_id: data.tenant_id, business_id: data.business_id };
-    const [analytics, memory, recent] = await Promise.allSettled([
+    const [analytics, memory] = await Promise.allSettled([
       (initial === true ? initialOwnerRead : getJson)(analyticsUrl, authHeaders),
-      postJson(memorySummaryUrl, ownerScope, authHeaders),
-      postJson(memoryRecentUrl, { ...ownerScope, limit: 5 }, authHeaders)
+      readBusinessMemory({ ownerScope,
+        readSummary: body => postJson(memorySummaryUrl, body, authHeaders),
+        readLegacyRecent: body => postJson(memoryRecentUrl, body, authHeaders) })
     ]);
+    const memoryRead = memory.status === "fulfilled" ? memory.value : null;
+    const errors = [];
+    if (analytics.status === "rejected") errors.push("analytics");
+    if (memory.status === "rejected") errors.push("memory", "recent_runs");
+    else if (memoryRead.recentUnavailable) errors.push("recent_runs");
     return {
       analytics: analytics.status === "fulfilled" ? analytics.value?.payload || null : null,
-      memory: memory.status === "fulfilled" ? memory.value : null,
-      recentRuns: recent.status === "fulfilled" && Array.isArray(recent.value?.runs) ? recent.value.runs : [],
-      errors: [analytics, memory, recent].map((item, index) => item.status === "rejected" ? ["analytics", "memory", "recent_runs"][index] : null).filter(Boolean)
+      memory: memoryRead?.memory || null,
+      recentRuns: memoryRead?.recentRuns || [],
+      errors
     };
   }, [apiKey, analyticsUrl, authHeaders, data.business_id, data.tenant_id, memoryRecentUrl, memorySummaryUrl, initialOwnerRead]);
 
@@ -1476,8 +1486,11 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       </section> : null}
 
       <BusinessDiscoveryPanel
-        key={`discovery-${data.business_id}`}
+        key={`discovery-${data.tenant_id}:${data.business_id}`}
         enabled={Boolean(apiKey)}
+        tenantId={data.tenant_id}
+        businessId={data.business_id}
+        sessionKey={apiKey}
         onLoad={loadBusinessDiscovery}
         onAssert={assertBusinessDiscovery}
       />
@@ -1508,8 +1521,11 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
 
       <div className="route-group" data-route="ai" style={routeStyle("ai")}>
       <DiscoverBuildMeasurePanel
-        key={`dbm-${data.business_id}`}
+        key={`dbm-${data.tenant_id}:${data.business_id}`}
         enabled={Boolean(apiKey)}
+        tenantId={data.tenant_id}
+        businessId={data.business_id}
+        sessionKey={apiKey}
         onRecordObservation={recordProcessObservation}
         onDiscover={discoverProcessOpportunities}
         onBuild={buildProcessBlueprint}
@@ -1687,7 +1703,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
                   </article>)}
                 </div>
                 {selectedSalesSource.funnel.unmapped ? <small className="sales-note">{`Сделок с неизвестной стадией: ${selectedSalesSource.funnel.unmapped} — в воронку не включены, нули не подставляются.`}</small> : null}
-                <small className="sales-note">{selectedSalesSource.funnel.basis === "current_stage" ? "CRM: учитывается текущая стадия каждой сделки." : "Мессенджеры: учитывается самая дальняя стадия, которой достиг каждый лид."}</small>
+                <small className="sales-note">{selectedSalesSource.funnel.basis === "observed_stages" ? "Мессенджеры: учитываются только зафиксированные стадии; переход показывает долю лидов с обоими этапами. Выигранная сделка не подтверждает оплату." : "Предыдущие этапы оценены по текущей или самой дальней стадии сделки, а не по истории переходов или оплатам."}</small>
               </div>
             ) : selectedSalesSource ? <p className="empty-state">Для воронки этого источника пока нет подтверждённых сделок со стадиями.</p> : null}
           </div>
@@ -1757,16 +1773,17 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
                 </div>
                 {customerSales ? <>
                   <h3>Обращения и сделки</h3>
+                  <p className="muted-text">Только обращения с подтверждённой привязкой к клиенту и каналу. Непривязанные обращения остаются в общем разделе продаж.</p>
                   <div className="timeline-list" aria-label="Обращения и сделки клиента">
                     {customerSales.length ? customerSales.map((lead) => <article className="timeline-row" key={lead.lead_id}>
                       <strong>{lead.name} · {lead.stage_label}</strong>
-                      <span>{lead.closed ? (lead.confirmed_result === "paid" ? "Подтверждённый результат: оплата получена" : "Сделка закрыта без покупки") : `Следующий шаг: ${lead.next_action || "не задан"}${lead.overdue ? " (просрочен)" : ""}`}</span>
+                      <span>{lead.closed ? (lead.stage === "won" ? "Отмечено в CRM: сделка выиграна; платёж не проверен" : "Сделка закрыта без покупки") : `Следующий шаг: ${lead.next_action || "не задан"}${lead.overdue ? " (просрочен)" : ""}`}</span>
                       {lead.imported_history ? <small>{lead.imported_history}</small> : null}
                       {lead.ai_draft ? <small>{lead.ai_draft} (не отправлен клиенту)</small> : null}
                       {lead.ai_triage ? <small>{lead.ai_triage}</small> : null}
                       {lead.ai_source_action ? <button type="button" className="ghost small" disabled={customerDetailBusy} onClick={()=>requestCustomerSourceDraft(lead)}>Подготовить черновик ИИ</button> : null}
                       <small>{lead.channel || "канал не указан"} · {lead.owner ? `ведёт ${lead.owner}` : "ответственный не назначен"}{lead.handoff_open ? " · нужен человек" : ""}{lead.notes?.length ? ` · заметка: ${lead.notes[lead.notes.length - 1]}` : ""}</small>
-                    </article>) : <p className="empty-state">Обращений и сделок по этому клиенту пока нет.</p>}
+                    </article>) : <p className="empty-state">Нет обращений с подтверждённой привязкой к этому клиенту.</p>}
                   </div>
                 </> : null}
                 <h3>История</h3>
@@ -1947,7 +1964,8 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
           readSelection: { begin: beginReadSelection, move: trackReadSelection, cancel: cancelReadSelection, finish: finishReadSelection },
           onObserve: (body, key) => postJson(`${discoveryUrl}/public-market-observations`, body, { ...authHeaders, "X-Idempotency-Key": key }),
           onQualify: body => postJson(`${discoveryUrl}/public-market-candidates`, body, authHeaders),
-          onListCandidates: () => getJson(`${discoveryUrl}/public-market-candidates`, authHeaders) }}
+          onListCandidates: () => getJson(`${discoveryUrl}/public-market-candidates`, authHeaders),
+          onLoadHistorical: () => getJson(`${baseApi}/business-workspace/acquisition/market-observations`,authHeaders) }}
         initialGoal={GOALS.find((goal) => goal.value === profile.goal)?.title || "Улучшить результаты бизнеса"}
         onLoad={loadBusinessIntelligence}
         onRunGoal={runAdvisoryGoal}

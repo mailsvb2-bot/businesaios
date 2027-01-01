@@ -176,7 +176,7 @@ def register_public_api_routes(
         governance_advanced_handlers=governance_advanced_handlers,
         enforce_public_security=enforce_public_security,
         owner_action_draft_projector=owner_action_draft_projector, auth_bundle=auth_bundle,
-        owner_event_store=canonical_store, direct_resolver=direct_resolver,
+        owner_event_store=canonical_store, direct_resolver=direct_resolver, worker_owned_action_dispatch=getattr(dependency_container,"worker_owned_action_dispatch",False) is True,
         crm_replay_guard=getattr(getattr(dependency_container,"authenticated_decision_command_binding",None),"verify_crm_readback",None),
         qualification_draft_guard=lambda tenant, business, payload: bool(qualification_guard and qualification_guard(tenant, business, payload)),
     )
@@ -227,7 +227,7 @@ def register_public_api_routes(
             register_business_workspace_discovery_routes(
                 router=router,
                 auth_bundle=auth_bundle,
-                workspace=business_discovery_workspace,
+                workspace=business_discovery_workspace, event_store=event_store,
             )
         # The owner CRM view and program enrollment share the exact Customer
         # registry/event spine. No shadow customer, provider or decision owner.
@@ -299,7 +299,7 @@ def register_public_api_routes(
             from application.partner.registry import PartnerRegistry
 
             def qualification_guard(tenant, business, payload):
-                return qualification_draft_current(commercial_purchases, commercial_checkout, tenant, business, payload)
+                return qualification_draft_current(commercial_purchases, commercial_checkout, commercial_paid_access, tenant, business, payload)
 
             register_business_workspace_commercial_routes(
                 router=router, auth_bundle=auth_bundle,

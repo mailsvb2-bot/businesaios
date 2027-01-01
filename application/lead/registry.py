@@ -111,10 +111,7 @@ class LeadRegistry:
         status: str | None = None, next_contact_at_ms: int | None = None, clear_next_contact: bool = False, expected_updated_at_ms: int | None = None,
         occurred_at_ms: int | None = None, event_metadata: dict[str, object] | None = None, next_contact_action: str | None = None, growth_review: str | None = None,
     ) -> Lead:
-        """D1: take/assign, note, stage and next contact as one lead.updated fact (single writer).
-
-        Called only from the executor (sales_pipeline@v1 crm_* ops) after DecisionCore.
-        """
+        """Single executor-owned lead.updated fact for take/assign, note, stage or next contact after DecisionCore."""
         current = self._projector.get(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id)
         if current.lifecycle_status is LeadLifecycleStatus.ARCHIVED:
             raise ValueError("archived lead cannot be updated")
@@ -145,7 +142,8 @@ class LeadRegistry:
         when = max(current.updated_at_ms + 1, self._time(occurred_at_ms))  # always advances the state token
         meta = {"actor_id": str(actor_id), **dict(event_metadata or {})}
         if growth_review is not None:
-            from application.decisioning.authenticated_command import durable_experiment_owner, mature_work_binding
+            from application.organization.projector import durable_experiment_owner
+            from core.growth.strategy.plan_manifest import mature_work_binding
             rows = self._projector._facts(tenant_id=tenant_id,business_id=business_id,lead_id=lead_id)
             binding = mature_work_binding(self._event_store,tenant_id,business_id,actor_id,growth_review,lead_id)
             if (not binding or not durable_experiment_owner(self._event_store,tenant_id,business_id,actor_id)
@@ -157,8 +155,8 @@ class LeadRegistry:
             meta.update(provenance=binding,evidence_ids=[binding["generation_event_id"]])
         return self._persist(current, current, "work", LEAD_UPDATED, idempotency_key, payload, when, meta)
 
-    def notes(self, *, tenant_id: str, business_id: str, lead_id: str, limit: int = 20) -> list[dict[str, object]]:
-        return self._projector.notes(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id, limit=limit)
+    def notes(self, *, tenant_id: str, business_id: str, lead_id: str, limit: int = 20, offset: int = 0, expected_updated_at_ms: int | None = None) -> list[dict[str, object]]:
+        return self._projector.notes(tenant_id=tenant_id, business_id=business_id, lead_id=lead_id, limit=limit, offset=offset, expected_updated_at_ms=expected_updated_at_ms)
 
     @_serialized_lead_write
     def archive(
@@ -199,10 +197,7 @@ CRM_LEAD_OPS = frozenset({"crm_take", "crm_assign", "crm_note", "crm_stage", "cr
 
 
 def parse_lead_work(op: str, arg: str, *, actor: str, members: set[str], tz: str | None = None) -> tuple[str, dict[str, Any]]:
-    """D1: validate a crm_* op argument (JSON with lead_id) into record_work() keyword arguments.
-
-    Pure: raises ValueError(reason) on bad input; the executor op is the only caller.
-    """
+    """Pure executor parser: crm_* JSON becomes record_work arguments or raises ValueError."""
     try:
         data = json.loads(arg or "{}")
     except ValueError:

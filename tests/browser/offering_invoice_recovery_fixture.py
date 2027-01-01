@@ -59,6 +59,9 @@ def main():
         oid,_=purchases._ids(scope["tenant_id"],scope["business_id"],"browser-interruption-"+op)
         orders[op]={"order_id":oid,"amount_minor":minor,"title":label}
         track(admin.set_price(admin.replay(facts),f"{label} | 9999 RUB"))
+    direction=catalog.create_direction(catalog.replay(facts),"Направление для актуальной цены");track(direction)
+    target=catalog.create_offering(catalog.replay(facts),"individual | Услуга с версией | Условия | "+direction["direction_id"])
+    track(target);track(admin.set_price(admin.replay(facts),"Услуга с версией | 1500 RUB"))
     keys=ApiKeyPolicy(store=PersistentApiKeyStore(pepper="isolated-offering-recovery-proof"))
     owner=keys.issue_owner_session(**scope,subject=actor)[1]
     foreign=keys.issue_owner_session(tenant_id=scope["tenant_id"],business_id="foreign",subject=actor)[1]
@@ -70,7 +73,15 @@ def main():
     @app.get("/styles.css")
     def stylesheet(): return FileResponse(runtime/"styles.css",media_type="text/css")
     @app.get("/__fixture__/scope")
-    def read_scope(): return {"owner":{**scope,"key":owner},"other":{"tenant_id":scope["tenant_id"],"business_id":"foreign","key":foreign},"orders":orders}
+    def read_scope(): return {"owner":{**scope,"key":owner},"other":{"tenant_id":scope["tenant_id"],"business_id":"foreign","key":foreign},"orders":orders,"quote_target":{"offering_id":target["offering_id"],"lead_id":lead.lead_id}}
+    @app.post("/__fixture__/quote-change/{phase}")
+    def quote_change(phase: str):
+        if phase in {"archive","restore"}:
+            track(catalog.archive(catalog.replay(facts),direction["direction_id"],restore=phase=="restore"))
+        elif phase=="price-aba":
+            for value in (1600,1500): track(admin.set_price(admin.replay(facts),f"Услуга с версией | {value} RUB"))
+        else: raise ValueError("unsupported isolated quote change")
+        return {"ok":True}
     @app.get("/__fixture__/counts")
     def counts(): return {"orders":len(purchases.orders.list_for_business(**scope)),"invoices":len(purchases.invoices.list_for_business(**scope))}
     uvicorn.run(app,host="127.0.0.1",port=int(sys.argv[2]),log_level="warning",ssl_certfile=str(runtime/"cert.pem"),ssl_keyfile=str(runtime/"key.pem"))

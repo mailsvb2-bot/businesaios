@@ -57,6 +57,10 @@ _PROVIDER_JOB_TYPE = 'provider_sync.dispatch'
 def _queue_store_path() -> Path:
     from application.business_autonomy.persistence import business_autonomy_runtime_dir
     return business_autonomy_runtime_dir() / 'queue' / 'provider_sync_jobs.sqlite3'
+def read_provider_queue_jobs(*, tenant_id: str, business_id: str | None = None, provider_key: str, queue_name: str = _PROVIDER_QUEUE_NAME, limit: int = 50, view: str = "due", store: SqliteJobStore | None = None) -> tuple[dict[str, Any], ...]:
+    owner = store if store is not None else SqliteJobStore(_queue_store_path())
+    rows = owner.list_provider_projection(tenant_id=str(tenant_id), business_id=business_id, provider_key=str(provider_key), queue_name=str(queue_name), limit=limit, view=view)
+    return tuple({'job_id': row.job_id, 'job_type': row.job_type, 'queue_name': row.queue_name, 'state': row.state.value, 'attempts': row.attempts, 'run_at': row.run_at.isoformat(), 'payload': {**dict(row.payload), 'payload': public_provider_media_payload(dict(row.payload.get('payload') or {}))}} for row in rows)
 def _job_metadata(job):
     return {} if job is None else {'job_state': job.state.value, 'job_attempts': int(job.attempts),
         'job_max_attempts': int(job.max_attempts), 'job_last_error': job.last_error}
@@ -111,7 +115,7 @@ class ProviderQueueExecutionRuntime:
         execution_identity = approval_fingerprint if guarded_message_send and approval_fingerprint else uuid4().hex
         if reminder := completion.get('booking_reminder') or completion.get('booking_notice'):
             # Independent approval attempts for one reminder must converge on one durable job.
-            from application.business_flows.bookings import booking_message_identity
+            from application.business_flows.event_notifications import booking_message_identity
             execution_identity = booking_message_identity(tenant_id, business_id, provider.provider_key, canonical_payload.get('provider_account_id'), reminder)
         normalized_payload = {'provider_key': provider.provider_key, 'business_id': str(business_id), 'operation': normalized_operation, 'mode': normalized_mode, 'payload': canonical_payload, **completion}
         job_id = f"provider-sync-{provider.provider_key}-{execution_identity[:32]}"
@@ -142,16 +146,8 @@ class ProviderQueueExecutionRuntime:
         report = worker.tick(tenant_id=str(tenant_id), queue_name=str(queue_name), job_id=job_id)
         job = self.store.get(tenant_id=str(tenant_id), job_id=str(job_id)) if job_id else None
         return {**dict(report.__dict__), 'worker_id': str(worker_id).strip() or 'provider-runtime-worker', **_job_metadata(job)}
-    def list_jobs(self, *, tenant_id: str, business_id: str | None = None, provider_key: str, queue_name: str = _PROVIDER_QUEUE_NAME, limit: int = 50) -> tuple[dict[str, Any], ...]:
-        rows = self.store.list_due(tenant_id=str(tenant_id), queue_name=str(queue_name), limit=int(limit))
-        out = []
-        for row in rows:
-            if str(row.payload.get('provider_key')) != str(provider_key):
-                continue
-            if business_id is not None and str(row.payload.get('business_id')) != str(business_id):
-                continue
-            out.append({'job_id': row.job_id, 'job_type': row.job_type, 'queue_name': row.queue_name, 'state': row.state.value, 'attempts': row.attempts, 'run_at': row.run_at.isoformat(), 'payload': {**dict(row.payload), 'payload': public_provider_media_payload(dict(row.payload.get('payload') or {}))}})
-        return tuple(out)
+    def list_jobs(self, *, tenant_id: str, business_id: str | None = None, provider_key: str, queue_name: str = _PROVIDER_QUEUE_NAME, limit: int = 50, view: str = "due") -> tuple[dict[str, Any], ...]:
+        return read_provider_queue_jobs(tenant_id=tenant_id, business_id=business_id, provider_key=provider_key, queue_name=queue_name, limit=limit, view=view, store=self.store)
     def metrics(self, *, tenant_id: str, queue_name: str = _PROVIDER_QUEUE_NAME) -> Mapping[str, Any]:
         from runtime.queue.job_contract import JobState
         tid = str(tenant_id)

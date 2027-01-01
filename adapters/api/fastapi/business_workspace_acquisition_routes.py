@@ -15,14 +15,12 @@ from interfaces.ads.registry import CONNECTORS, funding_capabilities
 from presentation import build_acquisition_view_model
 
 CANON_BUSINESS_WORKSPACE_ACQUISITION_ROUTES = True
-
 def _calculate(payload):
     try:
         result = evaluate_acquisition_payload(payload)
         return result, build_acquisition_view_model(result)
     except (TypeError, ValueError, OverflowError) as exc:
         raise HTTPException(422, str(exc)) from exc
-
 
 def _json_safe(value: Any) -> Any:
     if isinstance(value, float) and not math.isfinite(value):
@@ -89,7 +87,7 @@ def direct_cabinet_view(payloads: list[dict[str, Any]], *, business_id: str) -> 
 
 def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bundle, event_store=None, evidence_store=None, direct_resolver=None, event_landing_registry=None) -> None:
     def owner_current(principal, tenant, business):
-        from application.decisioning.authenticated_command import durable_experiment_owner
+        from application.organization.projector import durable_experiment_owner
         return direct_resolver is None or durable_experiment_owner(event_store, tenant, business, str(principal.actor_id or principal.subject or ""))
 
     def direct_owner(principal, tenant, business):
@@ -103,34 +101,36 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
         if evidence_store is None:
             raise HTTPException(status_code=503, detail='market_observation_evidence_unavailable')
         records = evidence_store.list_for_tenant(tenant_id=tenant, business_id=business, source_type='market_intelligence_derived', limit=100)
-        observations = [dict(evidence_id=row.evidence_id, **row.payload['payload']) for row in records
+        observations = {row.evidence_id: dict(evidence_id=row.evidence_id, **row.payload['payload']) for row in records
                         if row.tenant_id == tenant and row.business_id == business and (row.source, row.labels.get('derived_kind')) in {
-                            ('github_open_products', 'public_repository_observation'), ('ted_public_procurement', 'public_procurement_observation')}]
+                            ('github_open_products', 'public_repository_observation'), ('ted_public_procurement', 'public_procurement_observation')}}
+        limited = len(records) == 100 or len(observations) > 30
+        observations = dict(list(observations.items())[:30])
         opportunities, actor, candidates = [], str(principal.actor_id or principal.subject or ""), []
-        if event_store is not None and observations:
-            from application.decisioning.authenticated_command import durable_experiment_owner, saved_growth_advisory
+        if event_store is not None:
             from application.opportunity import OpportunityProjector
-            from core.growth.strategy.service import market_funnel_hypothesis
+            from application.organization.projector import durable_experiment_owner
+            from core.growth.strategy.plan_manifest import saved_growth_advisory
+            from core.growth.strategy.service import market_funnel_hypotheses
             if durable_experiment_owner(event_store, tenant, business, actor):
-                indexed = {row["evidence_id"] for row in observations[:30] if row["summary"]["evidence_kind"] in {"public_repository_activity", "public_procurement_notice"}}
                 candidates = [row for row in OpportunityProjector(event_store).public_market_candidates(tenant_id=tenant, business_id=business)
-                    if row["source"].get("evidence_id") in indexed and row["opportunity"]["stage_key"] == "research_prioritized" and row["opportunity"]["lifecycle_status"] == "active"]
-                for candidate in candidates[:30]:
-                    eid = candidate["source"].get("evidence_id")
-                    selection = {"market_opportunity_id": candidate["opportunity"]["opportunity_id"], "market_review_revision": candidate["revision"]}
-                    hint = market_funnel_hypothesis(event_store, evidence_store.get(tenant_id=tenant, evidence_id=eid), tenant_id=tenant, business_id=business, selection=selection)
-                    if hint is not None:
-                        plan = saved_growth_advisory(event_store,tenant,business,{**selection,"market_evidence_id":eid,"constraints":[hint.action_hints["review_key"]]},hint)
+                    if row["source"].get("evidence_id") and row["opportunity"]["stage_key"] == "research_prioritized" and row["opportunity"]["lifecycle_status"] == "active"]
+                selections = [(evidence_store.get(tenant_id=tenant, evidence_id=c["source"]["evidence_id"]),
+                    {"market_opportunity_id": c["opportunity"]["opportunity_id"], "market_review_revision": c["revision"]}) for c in candidates[:30]]
+                for (record, _), hint in zip(selections, market_funnel_hypotheses(event_store, selections, tenant_id=tenant, business_id=business), strict=True):
+                    if hint is not None:  # Prioritized, fresh exact evidence is independent of the recent observation window.
+                        observations.setdefault(record.evidence_id, dict(evidence_id=record.evidence_id, **record.payload['payload']))
+                        plan = saved_growth_advisory(event_store,tenant,business,{k:hint.action_hints[k] for k in ("market_evidence_id","market_opportunity_id","market_review_revision")} | {"constraints":[hint.action_hints["review_key"]]},hint)
                         saved = [plan[0][0].top_hypotheses[0].hypothesis_id] if plan else []
                         opportunities.append({**asdict(hint), "saved_hypothesis_ids": saved, "actor_id": actor})
-        return {'tenant_id': tenant, 'business_id': business, 'observations': observations[:30],
-                'opportunities': opportunities, 'history_limited': len(records) == 100 or len(observations) > 30 or len(candidates) > 30, 'buyer_demand_verified': False, 'write_actions_enabled': False}
+        return {'tenant_id': tenant, 'business_id': business, 'observations': list(observations.values()),
+                'opportunities': opportunities, 'history_limited': limited or len(candidates) > 30, 'buyer_demand_verified': False, 'write_actions_enabled': False}
 
     @router.get('/business-workspace/ads/budget', tags=['business-workspace'])
     async def advertising_budget(request: Request) -> dict[str, Any]:
         principal, tenant_id, business_id = business_owner_scope(request=request, auth_bundle=auth_bundle)
         from application.business_flows.ad_spend_guard import budget_view
-        from application.organization.registry import active_businesses
+        from application.organization.projector import active_businesses
         from core.admin.roles_read_model import platform_admin, roles_for_user
         from core.users.roles import permissions_for
 
@@ -159,7 +159,7 @@ def register_business_workspace_acquisition_routes(*, router: APIRouter, auth_bu
         payloads = flow_payloads(event_store, tenant_id=tenant_id, event_type='business_admin@v1') if event_store is not None else []
         view = direct_cabinet_view(payloads, business_id=business_id)
         from application.business_flows.ad_proposals import direct_balance_view, funding_view, live_direct_inventory
-        from application.organization.registry import active_businesses
+        from application.organization.projector import active_businesses
         from contracts.product_contract import CommercialScope
         if not owner_current(principal, tenant_id, business_id):
             raise HTTPException(403, "business_owner_revoked")

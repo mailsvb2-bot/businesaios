@@ -27,7 +27,10 @@ def test_intelligence_reads_canonical_owners_without_creating_second_brain() -> 
     app = _read("App.jsx")
     panel = _read("BusinessIntelligencePanel.jsx")
     assert 'analytics.value?.payload' in app
-    assert 'recent.value?.runs' in app
+    read = _read('businessIntelligenceRead.js')
+    assert 'recent_runs_limit: 5' in read
+    assert 'readLegacyRecent' in read and 'Object.hasOwn(summary, "recent_runs")' in read
+    assert 'business_memory_scope_mismatch' in read
     assert 'Отдельной памяти, второй аналитики или обходного исполнителя кабинет не создаёт.' in panel
     assert all(token not in app + panel for token in ("localStorage", "sessionStorage", "indexedDB.open", "new EventStore", "new Scheduler"))
 
@@ -50,7 +53,8 @@ def test_intelligence_failure_is_isolated_from_rest_of_owner_workspace() -> None
     app = _read("App.jsx")
     panel = _read("BusinessIntelligencePanel.jsx")
     assert 'Promise.allSettled' in app
-    assert 'errors: [analytics, memory, recent]' in app
+    assert 'errors.push("memory", "recent_runs")' in app
+    assert 'generation !== readGeneration.current' in panel
     assert "Остальные функции кабинета продолжают работать." in panel
     assert "Часть данных сейчас недоступна" in panel
 

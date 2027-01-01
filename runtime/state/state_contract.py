@@ -9,11 +9,19 @@ from contracts.world_model_semantics import WorldModelSemanticViewV1, normalize_
 
 CANON_STATE_SYNTHESIS_CONTRACT = True
 STATE_SYNTHESIS_SCHEMA_VERSION = "state_synthesis@v2"
+PROVIDER_EVIDENCE_IDS_META = "business_discovery_provider_evidence_ids"
 UNKNOWN_VALUE_KIND = "unknown"
 ABSENT_VALUE_KIND = "absent"
 CONFLICT_VALUE_KIND = "conflict"
 STALE_VALUE_KIND = "stale"
 STATE_CONFLICT_STATUSES = ("open", "auto_resolved", "human_required", "resolved")
+
+def provider_evidence_ids(meta: dict[str, Any]) -> set[str]:
+    """The durable provider reconciliation identity ledger in a scoped state snapshot."""
+    values = meta.get(PROVIDER_EVIDENCE_IDS_META, ())
+    if not isinstance(values, tuple | list) or any(not isinstance(item, str) or not item for item in values):
+        raise ValueError("invalid state provider evidence ledger")
+    return set(values)
 
 
 @dataclass(frozen=True)

@@ -11,10 +11,16 @@ from application.business_autonomy.integration_capability_catalog import (
     list_integration_capability_payloads,
 )
 from application.business_autonomy.provider_truth_matrix import provider_truth_map
+from config.env_flags import env_bool
 from entrypoints.api.provider_admin_route_handlers import ProviderAdminRouteHandlers
 
 CANON_BUSINESS_WORKSPACE_PROVIDER_ROUTES = True
 _READY = frozenset({'live_ready', 'read_only_ready', 'implemented', 'partial'})
+_OPTIONAL_READ_FLAGS = {'sales_sources': 'BAI_SALES_CENTER_SOURCES_ENABLED', 'communications': 'BAI_COMMUNICATIONS_CENTER_ENABLED'}
+
+
+def _optional_read_enabled(feature: str) -> bool:
+    return env_bool(_OPTIONAL_READ_FLAGS[feature], False)
 
 
 def _workspace_scope(*, request: Request, auth_bundle) -> tuple[object, str, str]:
@@ -48,7 +54,6 @@ def register_business_workspace_provider_routes(*, router: APIRouter, auth_bundl
         payload, truth = handlers.list_provider_catalog(tenant_id=tenant_id, business_id=business_id), provider_truth_map()
         rows = [{**dict(raw), 'truth_status': 'not_implemented' if (row := truth.get(str(raw.get('provider_key') or '').strip())) is None else str(row.status), 'customer_selectable': bool(row and row.read_only_supported and str(row.status) in _READY), 'read_supported': bool(row and row.read_only_supported and str(row.status) in _READY), 'write_supported': bool(row and getattr(row, 'write_supported', False)), 'approval_required': bool(row and getattr(row, 'approval_required', False)), 'live_ready': bool(row and getattr(row, 'live_ready', False)), 'write_actions_enabled': False} for raw in list(payload.get('providers') or [])]
         unified = {}
-        from config.env_flags import env_bool
         if env_bool('BAI_UNIFIED_INTEGRATION_STATUS_ENABLED', False):
             import time
 
@@ -66,6 +71,7 @@ def register_business_workspace_provider_routes(*, router: APIRouter, auth_bundl
                 provider_rows=rows, channel_readiness=channels, ad_connectors=CONNECTORS)}
         from interfaces.web.chat_widget.runner_components import web_chat_delivery_status
         unified['web_chat_delivery'] = web_chat_delivery_status()
+        unified['optional_reads'] = {name: _optional_read_enabled(name) for name in _OPTIONAL_READ_FLAGS}
         from runtime.business_autonomy.provider_webhook_runtime import webhook_recipient_checklist
         unified['webhook_recipient_checklist'] = webhook_recipient_checklist(rows)  # P3: read-only, values never echoed
         return {**payload, **unified, 'providers': rows, 'capabilities': list_integration_capability_payloads(active_provider_keys=tuple(str(raw.get('provider_key') or '').strip() for raw in rows if raw.get('connected'))), 'capabilities_source': 'application.business_autonomy.integration_capability_catalog', 'capabilities_schema_version': CAPABILITY_SCHEMA_VERSION, 'write_actions_enabled': False, 'scope_source': 'authenticated_owner_session'}
@@ -78,29 +84,26 @@ def register_business_workspace_provider_routes(*, router: APIRouter, auth_bundl
         except KeyError as exc:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='customer_not_found') from exc
     @router.get('/business-workspace/sales-sources', tags=['business-workspace'])
-    async def sales_sources(request: Request, source: str = '') -> dict[str, Any]:
-        from config.env_flags import env_bool
+    async def sales_sources(request: Request, response: Response, source: str = '') -> dict[str, Any]:
         _, tenant_id, business_id = _workspace_scope(request=request, auth_bundle=auth_bundle)
-        if not env_bool('BAI_SALES_CENTER_SOURCES_ENABLED', False):  # default OFF
+        response.headers['Cache-Control'] = 'no-store'
+        if not _optional_read_enabled('sales_sources'):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='sales_sources_disabled')
         return handlers.get_sales_sources(tenant_id=tenant_id, business_id=business_id, requested=str(source or '')[:64])
     @router.get('/business-workspace/communications', tags=['business-workspace'])
     async def communications(request: Request) -> dict[str, Any]:
-        from config.env_flags import env_bool
         _, tenant_id, business_id = _workspace_scope(request=request, auth_bundle=auth_bundle)
-        if not env_bool('BAI_COMMUNICATIONS_CENTER_ENABLED', False):  # default OFF
+        if not _optional_read_enabled('communications'):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='communications_center_disabled')
         return handlers.get_communications(tenant_id=tenant_id, business_id=business_id)
     @router.get('/business-workspace/team', tags=['business-workspace'])
     async def team(request: Request) -> dict[str, Any]:
-        from config.env_flags import env_bool
         principal, tenant_id, business_id = _workspace_scope(request=request, auth_bundle=auth_bundle)
         if not (env_bool('BAI_WEB_TEAM_ROLES_ENABLED', False) and env_bool('BAI_BUSINESS_ROLE_BINDINGS_ENABLED', False)):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='team_roles_disabled')
         return handlers.get_team(tenant_id=tenant_id, business_id=business_id, actor_id=str(getattr(principal, 'actor_id', None) or getattr(principal, 'subject', '') or ''))
     @router.get('/business-workspace/team/account-consolidation', tags=['business-workspace'])
     async def account_consolidation(request: Request, response: Response, source_user_id: str, target_user_id: str) -> dict[str, Any]:
-        from config.env_flags import env_bool
         principal, tenant_id, business_id = _workspace_scope(request=request, auth_bundle=auth_bundle)
         response.headers["Cache-Control"] = "no-store"
         if not env_bool('BAI_WEB_TEAM_ROLES_ENABLED', False):
@@ -117,7 +120,6 @@ def register_business_workspace_provider_routes(*, router: APIRouter, auth_bundl
     @router.post('/business-workspace/team/account-consolidation/review', tags=['business-workspace'])
     async def account_review(request: Request, response: Response) -> dict[str, Any]:
         response.headers["Cache-Control"] = "no-store"
-        from config.env_flags import env_bool
         if not (env_bool('BAI_WEB_TEAM_ROLES_ENABLED', False) and env_bool('BAI_BUSINESS_ROLE_BINDINGS_ENABLED', False)):
             raise HTTPException(status_code=404, detail='team_roles_disabled')
         body = await json_body(request)
@@ -152,21 +154,18 @@ def register_business_workspace_provider_routes(*, router: APIRouter, auth_bundl
             raise HTTPException(status_code=409, detail=str(exc)) from exc
     @router.get('/business-workspace/tariff-history', tags=['business-workspace'])
     async def tariff_history(request: Request) -> dict[str, Any]:
-        from config.env_flags import env_bool
         _, tenant_id, business_id = _workspace_scope(request=request, auth_bundle=auth_bundle)
         if not env_bool('BAI_WEB_TARIFF_HISTORY_ENABLED', False):  # default OFF
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='tariff_history_disabled')
         return handlers.get_tariff_history(tenant_id=tenant_id, business_id=business_id)
     @router.get('/business-workspace/ai-budget', tags=['business-workspace'])
     async def ai_budget(request: Request) -> dict[str, Any]:
-        from config.env_flags import env_bool
         _, tenant_id, _business_id = _workspace_scope(request=request, auth_bundle=auth_bundle)
         if not env_bool('BAI_WEB_AI_BUDGET_ENABLED', False):  # default OFF
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='ai_budget_disabled')
         return handlers.get_ai_budget(tenant_id=tenant_id)
     @router.get('/business-workspace/recovery', tags=['business-workspace'])
     async def recovery(request: Request) -> dict[str, Any]:
-        from config.env_flags import env_bool
         _, tenant_id, business_id = _workspace_scope(request=request, auth_bundle=auth_bundle)
         if not env_bool('BAI_WEB_RECOVERY_ENABLED', False):  # default OFF
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail='recovery_disabled')

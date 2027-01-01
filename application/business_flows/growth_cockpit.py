@@ -93,7 +93,7 @@ def attention(s: Any) -> tuple[str, ...]:
     items = []
     cur = {p.currency for p in getattr(s.admin, "payments", {}).values()}
     if len(cur) > 1:
-        items.append("Выручка есть в нескольких валютах; суммы не объединяются.")
+        items.append("Записанные владельцем суммы в нескольких валютах не объединяются; это не подтверждённая выручка.")
     items.append("Источники клиентов и расходы на рекламу здесь не учитываются.")
     return tuple(items)
 

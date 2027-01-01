@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { validateDiscoverySnapshot, ownerFactEditable, ownerFactQuestionAllowed, discoveryAttemptOutcome, discoveryAttemptSuperseded } from "./businessDiscoveryReview.mjs";
 import "./BusinessDiscoveryPanel.css";
 
 // P3-50: public brand is ClientPlatform (internal code, APIs, audit text and e-mail subject keep BusinessAIOS).
@@ -46,9 +47,9 @@ function statusClass(field) {
 }
 
 function initialDraft(field) {
-  if (field?.value_kind === "money_minor") return { amount_minor: "", currency: "RUB" };
-  if (field?.value_kind === "client_presence") return { choice: "" };
-  return { value: "" };
+  if (field?.value_kind === "money_minor") return { amount_minor: String(field.value?.amount_minor ?? ""), currency: field.value?.currency || "RUB" };
+  if (field?.value_kind === "client_presence") return { choice: field.value || "" };
+  return { value: field?.value == null ? "" : String(field.value) };
 }
 
 function knownValue(field, draft) {
@@ -74,14 +75,20 @@ function knownValue(field, draft) {
   return text || null;
 }
 
-export function BusinessDiscoveryPanel({ enabled, onLoad, onAssert }) {
+export function BusinessDiscoveryPanel({ enabled, tenantId, businessId, sessionKey, onLoad, onAssert }) {
   const [snapshot, setSnapshot] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [skipped, setSkipped] = useState([]);
+  const [editingKey, setEditingKey] = useState(null);
+  const [pending, setPending] = useState(null);
+  const [superseded, setSuperseded] = useState(false);
+  const generation = useRef(0), locked = useRef(false), pendingRef = useRef(null);
   const fields = Array.isArray(snapshot?.fields) ? snapshot.fields : [];
-  const remaining = fields.filter((field) => !field.covered);
-  const nextField = remaining.find((field) => !skipped.includes(field.key)) || null;
+  const remaining = fields.filter((field) => !field.covered && ownerFactQuestionAllowed(field));
+  const editing = fields.find(field => field.key === editingKey && ownerFactEditable(field)) || null;
+  const nextField = editing || remaining.find((field) => !skipped.includes(field.key)) || null;
   const [draft, setDraft] = useState({ value: "" });
 
   const progressPercent = useMemo(() => {
@@ -91,58 +98,91 @@ export function BusinessDiscoveryPanel({ enabled, onLoad, onAssert }) {
   }, [snapshot]);
 
   const reload = async () => {
-    if (!enabled) return null;
+    if (!enabled || locked.current) return null;
+    const token = generation.current;
+    locked.current = true;
     setBusy(true);
     setError("");
     try {
-      const payload = await onLoad();
+      const payload = validateDiscoverySnapshot(await onLoad(), tenantId, businessId);
+      if (token !== generation.current) return null;
       setSnapshot(payload);
+      if (pendingRef.current) {
+        const obsolete = discoveryAttemptSuperseded(payload, pendingRef.current);
+        setSuperseded(obsolete);
+        setNotice(obsolete ? "Текущее значение изменилось. Отмените неподтверждённый запрос перед новой правкой." :
+          "Текущие факты получены. Для точной квитанции повторите тот же запрос.");
+      }
       return payload;
     } catch {
-      setError("Не удалось загрузить знакомство с бизнесом. Другие функции кабинета остаются доступны.");
+      if (token === generation.current) setError("Не удалось загрузить знакомство с бизнесом. Другие функции кабинета остаются доступны.");
       return null;
     } finally {
-      setBusy(false);
+      if (token === generation.current) { locked.current = false; setBusy(false); }
     }
   };
 
   useEffect(() => {
-    if (!enabled) return;
-    void reload();
-  }, [enabled, onLoad]);
+    generation.current++;
+    locked.current = false;
+    pendingRef.current = null;
+    setSnapshot(null); setPending(null); setSuperseded(false); setEditingKey(null);
+    setSkipped([]); setError(""); setNotice(""); setBusy(false);
+    if (enabled) void reload();
+    return () => { generation.current++; };
+  }, [enabled, tenantId, businessId, sessionKey, onLoad]);
 
   useEffect(() => {
     setDraft(initialDraft(nextField));
-  }, [nextField?.key]);
+  }, [nextField?.key, editingKey]);
+
+  const sendAttempt = async (attempt) => {
+    if (!enabled || locked.current || !attempt || superseded) return;
+    const token = generation.current;
+    locked.current = true;
+    setBusy(true); setError(""); setNotice("");
+    try {
+      const next = validateDiscoverySnapshot(await onAssert(attempt.body, attempt.requestKey), tenantId, businessId);
+      if (token !== generation.current) return;
+      const outcome = discoveryAttemptOutcome(next, attempt);
+      setSnapshot(next);
+      setNotice(outcome === "current" ? "Ответ сохранён и подтверждён." :
+        "Запись подтверждена, но текущее значение не изменилось на этот ответ. Проверьте актуальные факты.");
+      setSkipped(items => items.filter(key => key !== attempt.body.field_key));
+      setEditingKey(null); setPending(null); pendingRef.current = null; setSuperseded(false);
+    } catch {
+      if (token === generation.current) setError("Сохранение не подтверждено. Проверьте факты или повторите подтверждение того же запроса.");
+    } finally {
+      if (token === generation.current) { locked.current = false; setBusy(false); }
+    }
+  };
 
   const submit = async (unknown = false) => {
-    if (!nextField || busy) return;
+    if (!nextField || busy || locked.current || pendingRef.current) return;
     const value = unknown ? null : knownValue(nextField, draft);
     if (!unknown && value === null) {
       setError("Заполните ответ в указанном формате или выберите «Не знаю».");
       return;
     }
-    setBusy(true);
-    setError("");
-    try {
-      const payload = {
-        field_key: nextField.key,
-        value,
-        unknown,
-        observed_at_ms: Date.now()
-      };
-      const next = await onAssert(payload, crypto.randomUUID());
-      setSnapshot(next);
-      setSkipped((items) => items.filter((key) => key !== nextField.key));
-    } catch (err) {
-      setError(String(err?.message || "Не удалось сохранить ответ. Повторите попытку."));
-    } finally {
-      setBusy(false);
-    }
+    const attempt = Object.freeze({fieldPath: nextField.field_path, body: Object.freeze({
+      field_key: nextField.key, value, unknown, observed_at_ms: Date.now()
+    }), requestKey: crypto.randomUUID()});
+    pendingRef.current = attempt;
+    setPending(attempt); setSuperseded(false);
+    await sendAttempt(attempt);
+  };
+
+  const abandonAttempt = () => {
+    if (locked.current) return;
+    pendingRef.current = null;
+    setPending(null); setSuperseded(false); setEditingKey(null); setSnapshot(null);
+    setError(""); setNotice("Запрос больше не повторяется. Проверьте текущие факты перед новой правкой.");
+    void reload();
   };
 
   const skipCurrent = () => {
-    if (!nextField) return;
+    if (!nextField || pendingRef.current) return;
+    if (editing) { setEditingKey(null); return; }
     setSkipped((items) => items.includes(nextField.key) ? items : [...items, nextField.key]);
     setError("");
   };
@@ -172,11 +212,17 @@ export function BusinessDiscoveryPanel({ enabled, onLoad, onAssert }) {
       </div>
 
       {error ? <div className="error-box inline-error" role="alert">{error}</div> : null}
+      {notice ? <p role="status">{notice}</p> : null}
+      {pending ? <div className="discovery-actions">
+        <button type="button" className="ghost" disabled={busy} onClick={() => void reload()}>Проверить текущие факты</button>
+        <button type="button" className="ghost" disabled={busy || superseded} onClick={() => void sendAttempt(pending)}>Повторить подтверждение запроса</button>
+        <button type="button" className="ghost" disabled={busy} onClick={abandonAttempt}>Отменить неподтверждённый запрос</button>
+      </div> : null}
 
       {nextField ? (
         <div className="discovery-question" data-discovery-field-key={nextField.key}>
           <div>
-            <small>Следующий вопрос</small>
+            <small>{editing ? "Уточнить сохранённый факт" : "Следующий вопрос"}</small>
             <h3>{copy.title}</h3>
             <p>{copy.help}</p>
           </div>
@@ -184,33 +230,33 @@ export function BusinessDiscoveryPanel({ enabled, onLoad, onAssert }) {
           {nextField.value_kind === "money_minor" ? (
             <div className="discovery-money-grid">
               <label>Сумма в минимальных единицах
-                <input aria-label="Сумма в минимальных единицах" inputMode="numeric" value={draft.amount_minor || ""} onChange={(event) => setDraft((current) => ({ ...current, amount_minor: event.target.value }))} placeholder="Например, 150000" />
+                <input disabled={busy || !!pending} aria-label="Сумма в минимальных единицах" inputMode="numeric" value={draft.amount_minor || ""} onChange={(event) => setDraft((current) => ({ ...current, amount_minor: event.target.value }))} placeholder="Например, 150000" />
               </label>
               <label>Валюта
-                <input aria-label="Валюта" value={draft.currency || ""} maxLength={3} onChange={(event) => setDraft((current) => ({ ...current, currency: event.target.value.toUpperCase() }))} placeholder="RUB" />
+                <input disabled={busy || !!pending} aria-label="Валюта" value={draft.currency || ""} maxLength={3} onChange={(event) => setDraft((current) => ({ ...current, currency: event.target.value.toUpperCase() }))} placeholder="RUB" />
               </label>
               <small className="discovery-format-note">Используем минимальные единицы валюты (копейки/центы), чтобы не терять точность. Для валют без дробной части — целое значение.</small>
             </div>
           ) : nextField.value_kind === "percentage" ? (
             <label>{copy.title}
-              <input aria-label={copy.title} inputMode="decimal" value={draft.value || ""} onChange={(event) => setDraft({ value: event.target.value })} placeholder="0–100" />
+              <input disabled={busy || !!pending} aria-label={copy.title} inputMode="decimal" value={draft.value || ""} onChange={(event) => setDraft({ value: event.target.value })} placeholder="0–100" />
             </label>
           ) : nextField.value_kind === "client_presence" ? (
             <label>{copy.title}
-              <select aria-label={copy.title} value={draft.choice || ""} onChange={(event) => setDraft({ choice: event.target.value })}>
+              <select disabled={busy || !!pending} aria-label={copy.title} value={draft.choice || ""} onChange={(event) => setDraft({ choice: event.target.value })}>
                 {CLIENT_OPTIONS.map(([value, label]) => <option value={value} key={value || "empty"}>{label}</option>)}
               </select>
             </label>
           ) : (
             <label>{copy.title}
-              <input aria-label={copy.title} value={draft.value || ""} onChange={(event) => setDraft({ value: event.target.value })} />
+              <input disabled={busy || !!pending} aria-label={copy.title} value={draft.value || ""} onChange={(event) => setDraft({ value: event.target.value })} />
             </label>
           )}
 
           <div className="discovery-actions">
-            <button type="button" className="primary" disabled={busy} onClick={() => void submit(false)}>{busy ? "Сохраняем…" : "Сохранить ответ"}</button>
-            <button type="button" className="ghost" disabled={busy} onClick={() => void submit(true)}>Не знаю</button>
-            <button type="button" className="ghost" disabled={busy} onClick={skipCurrent}>Пропустить сейчас</button>
+            <button type="button" className="primary" disabled={busy || !!pending} onClick={() => void submit(false)}>{busy ? "Сохраняем…" : "Сохранить ответ"}</button>
+            <button type="button" className="ghost" disabled={busy || !!pending} onClick={() => void submit(true)}>Не знаю</button>
+            <button type="button" className="ghost" disabled={busy || !!pending} onClick={skipCurrent}>{editing ? "Отмена" : "Пропустить сейчас"}</button>
           </div>
           <small className="helper-text">«Пропустить сейчас» ничего не записывает и вернёт вопрос после обновления страницы. «Не знаю» сохраняется как явный факт неизвестности.</small>
         </div>
@@ -218,7 +264,8 @@ export function BusinessDiscoveryPanel({ enabled, onLoad, onAssert }) {
         <div className="discovery-complete" role="status"><strong>Базовое знакомство завершено</strong><span>Если подключённый источник уточнит данные, здесь появится подтверждение или видимое расхождение.</span></div>
       ) : allTemporarilySkipped ? (
         <div className="discovery-complete"><strong>Оставшиеся вопросы пока пропущены</strong><span>Они не считаются отвеченными и вернутся после обновления страницы.</span><button type="button" className="ghost small" onClick={() => setSkipped([])}>Вернуть вопросы сейчас</button></div>
-      ) : busy ? <div className="loading-box">Загружаем знакомство с бизнесом…</div> : null}
+      ) : busy ? <div className="loading-box">Загружаем знакомство с бизнесом…</div> :
+        snapshot && !snapshot.progress.complete ? <p className="muted-text">Оставшиеся факты требуют уточнения подключённым источником или разрешения расхождения.</p> : null}
 
       {answered.length ? (
         <details className="discovery-known-facts">
@@ -228,13 +275,14 @@ export function BusinessDiscoveryPanel({ enabled, onLoad, onAssert }) {
               <div className="discovery-fact-row" key={field.key}>
                 <div><strong>{fieldCopy(field).title}</strong><small>{field.status === "unknown" ? "Значение пока неизвестно" : typeof field.value === "object" ? JSON.stringify(field.value) : String(field.value ?? "")}</small></div>
                 <span className={`discovery-status ${statusClass(field)}`}>{statusLabel(field)}</span>
+                {ownerFactEditable(field) ? <button type="button" className="ghost small" disabled={busy || !!pending} onClick={() => {setEditingKey(field.key); setDraft(initialDraft(field)); setError(""); setNotice("");}}>Уточнить</button> : null}
               </div>
             ))}
           </div>
         </details>
       ) : null}
 
-      {!snapshot && !busy && !error ? <button type="button" className="ghost small" onClick={() => void reload()}>Загрузить вопросы</button> : null}
+      {!snapshot && !busy && !pending ? <button type="button" className="ghost small" onClick={() => void reload()}>Загрузить вопросы</button> : null}
     </section>
   );
 }

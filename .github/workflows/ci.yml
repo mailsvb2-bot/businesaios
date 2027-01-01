@@ -53,15 +53,26 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf /tmp/businesaios-clean-source
-          mkdir -p /tmp/businesaios-clean-source
-          git archive --format=tar HEAD | tar -xf - -C /tmp/businesaios-clean-source
-          test ! -d /tmp/businesaios-clean-source/.git
-          test ! -d /tmp/businesaios-clean-source/artifacts
+          scratch="$(mktemp -d "${RUNNER_TEMP}/businesaios-clean-source-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}.XXXXXXXX")"
+          trap 'rm -rf -- "$scratch"' EXIT
+          mkdir "$scratch/source" "$scratch/tmp"
+          git archive --format=tar HEAD | tar -xf - -C "$scratch/source"
+          test ! -d "$scratch/source/.git"
+          test ! -d "$scratch/source/artifacts"
+          printf 'BAIOS_CLEAN_SOURCE_SCRATCH=%s\n' "$scratch" >> "$GITHUB_ENV"
+          trap - EXIT
       - name: Verify archive without git metadata
-        working-directory: /tmp/businesaios-clean-source
+        shell: bash
         run: |
           set -euo pipefail
+          scratch="$BAIOS_CLEAN_SOURCE_SCRATCH"
+          case "$scratch" in
+            "${RUNNER_TEMP}/businesaios-clean-source-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}."[[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]][[:alnum:]]) ;;
+            *) echo "refusing unsafe clean source scratch path: $scratch" >&2; exit 2 ;;
+          esac
+          trap 'rm -rf -- "$scratch"' EXIT
+          export TMPDIR="$scratch/tmp" TMP="$scratch/tmp" TEMP="$scratch/tmp"
+          cd "$scratch/source"
           python scripts/ci/check_requirements_lock.py
           python -m pytest -q tests/security/test_no_secrets_committed.py tests/lock/test_tracked_files_fallback.py tests/lock/test_runtime_data_artifacts_not_tracked.py tests/lock/test_runtime_release_package_hygiene.py tests/business_critical/test_rust_safety_dependency_lock.py tests/unit/execution/test_evidence_identity_determinism.py
 
@@ -140,6 +151,13 @@ jobs:
           node ./scripts/check-initial-owner-reads.mjs
           npm run test:program-continuation
           node ./scripts/check-owner-control-reads.mjs
+          node ./scripts/check-commercial-engagement-review.mjs
+          node ./scripts/check-order-cost-recovery.mjs
+          node ./scripts/check-partner-opportunity-review.mjs
+          node ./scripts/check-learning-review-evidence.mjs
+          node --test ../tests/browser/discovery-recovery-contract.test.mjs
+          node --test ../tests/browser/dbm-recovery-contract.test.mjs
+          node --test ../tests/browser/market-hypothesis-intent.test.mjs
           node ./scripts/check-owner-workspace-deferred.mjs
       - name: Run canonical browser gate
         run: python -m scripts.ci.cli --gate browser

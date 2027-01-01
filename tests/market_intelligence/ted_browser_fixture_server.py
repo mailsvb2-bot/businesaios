@@ -1,5 +1,6 @@
 """Only the official anonymous HTTP response is replaced in the isolated local browser proof."""
 import os
+from datetime import UTC, datetime
 from urllib.parse import urlparse
 
 from runtime._internal.market_intelligence.http_transport import CanonicalHttpTransport, HttpResponse
@@ -18,7 +19,7 @@ def fixture(self, provider, request):
     return HttpResponse(200, {}, "", {"totalNoticeCount": 11272, "timedOut": False,
         "iterationNextToken": None, "notices": [{"publication-number": "30945-2017",
         "publication-date": "2017-01-26+01:00", "notice-type": "qu-sy",
-        "buyer-contact": "must-not-retain@example.invalid"}]}, requested_at="2026-12-27T11:00:00Z")
+        "buyer-contact": "must-not-retain@example.invalid"}]}, requested_at=datetime.now(UTC).isoformat())
 
 if __name__ == "__main__":
     assert os.environ["BUSINESAIOS_ALLOW_NETWORK"] == "0"

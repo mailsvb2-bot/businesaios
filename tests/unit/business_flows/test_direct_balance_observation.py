@@ -337,9 +337,12 @@ def test_signed_owner_http_executor_sqlite_and_revocation(tmp_path,monkeypatch,d
         from application.business_flows.ad_proposals import verify_ad_funding_readback
         handoff_envelope,handoff_sealed=receipts["funding-one"]
         altered=dict(handoff_envelope.decision.payload)
+        resolver = wiring.registered_ad_provider_transport
+        assert verify_ad_funding_readback(store,"t1","b1","owner",altered,handoff_sealed["details"],direct_resolver=resolver)
+        assert not verify_ad_funding_readback(store,"t1","b1","owner",altered,handoff_sealed["details"])
         for changes in ({"scope":"BUSINESS:"},{"amount_minor":1800},{"account_id":"other"},{"request_key":"different"}):
             params=json.loads(altered["arg"])
-            assert not verify_ad_funding_readback(store,"t1","b1","owner",{**altered,"arg":json.dumps({**params,**changes})},handoff_sealed["details"])
+            assert not verify_ad_funding_readback(store,"t1","b1","owner",{**altered,"arg":json.dumps({**params,**changes})},handoff_sealed["details"],direct_resolver=resolver)
         with monkeypatch.context() as m:
             forged={**handoff_sealed,"details":{**handoff_sealed["details"],"credited":True}}
             m.setattr("bootstrap.authenticated_runtime_dispatch.execute_authenticated_tenant_worker", lambda **kw: forged)

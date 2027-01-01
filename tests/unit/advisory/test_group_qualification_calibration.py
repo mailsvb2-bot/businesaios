@@ -31,7 +31,7 @@ def report(history, orders, known, *, proof=True):
     return buyer_qualification_history([lead for lead, _, _ in history], iter(orders), now_ms=NOW,
         proof_available=proof, scope=SCOPE, calibration_history=(history,known))["calibration_readiness"]
 
-def test_purged_group_backtest_constant_rate_and_existing_history_unchanged():
+def test_purged_group_backtest_and_history_share_evidence_requirements():
     history, orders, known = fixtures()
     data=report(history, orders, known)
     assert data["windows_ms"]==[[NOW-120*DAY,NOW-90*DAY],[NOW-60*DAY,NOW-30*DAY]]
@@ -45,7 +45,9 @@ def test_purged_group_backtest_constant_rate_and_existing_history_unchanged():
     # Embargo cohort is excluded from new training even if every lead captures.
     baseline=buyer_qualification_history([lead for lead,_,_ in history],orders,now_ms=NOW,proof_available=True,scope=SCOPE)
     full=buyer_qualification_history([lead for lead,_,_ in history],orders,now_ms=NOW,proof_available=True,scope=SCOPE,calibration_history=(history,known))
-    assert full["channels"]==baseline["channels"] and full["experiment_proposals"]==baseline["experiment_proposals"]
+    assert baseline["channels"][0]["unverified_money_leads"] == 120 and not baseline["experiment_proposals"]
+    assert full["channels"][0]["older_captures"] == 20 and full["channels"][0]["recent_captures"] == 25
+    assert full["channels"][0]["unverified_money_leads"] == 0 and not full["experiment_proposals"]
     assert "customer-" not in str(data) and "conversation-" not in str(data)
 
 @pytest.mark.parametrize("reason,mutate",[
@@ -92,3 +94,26 @@ def test_scope_unavailable_sample_balance_and_uncalibrated_holdout_abstain():
     assert drift["reasons"]==["calibration_unstable"] and drift["brier"]==pytest.approx(.3625) and drift["group_reference_rate"] is None
     wide=report(*fixtures(a=25,holdout=50,b=12))["channels"][0]
     assert wide["reasons"]==["calibration_unstable"] and wide["group_reference_rate"] is None
+
+
+def test_historical_preview_and_draft_abstain_on_late_or_conflicting_proof():
+    history, orders, known = fixtures(train=20, holdout=10, a=1, b=1)
+    history = [row for row in history if not row[0].lead_id.startswith("train-")]
+    orders = [row for row in orders if row["lead_id"] in {"embargo-0", "holdout-0"}]
+    def preview():
+        return buyer_qualification_history([lead for lead, _, _ in history], orders, now_ms=NOW,
+            proof_available=True, scope=SCOPE, calibration_history=(history, known))
+    baseline = preview()
+    assert baseline["channels"][0]["historical_capture_rate"] == .1
+    assert len(baseline["experiment_proposals"]) == 1
+    orders[0]["payment_proof_known_at_ms"] = NOW-1  # valid capture, but learned after its cohort's 30-day horizon
+    blocked = preview()
+    assert blocked["channels"][0]["historical_capture_rate"] is None
+    assert not blocked["experiment_proposals"]
+    orders[0]["payment_proof_known_at_ms"] = orders[0]["payment_proof_observed_at_ms"]
+    assert preview()["experiment_proposals"][0]["payload"]["experiment_id"] != baseline["experiment_proposals"][0]["payload"]["experiment_id"]
+    orders.append({**orders[0], "customer_id": "foreign"})
+    assert not preview()["experiment_proposals"]
+    orders.pop()
+    known.remove(history[0][2][0][0])
+    assert not preview()["experiment_proposals"]

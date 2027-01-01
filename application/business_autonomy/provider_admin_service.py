@@ -19,11 +19,12 @@ from runtime.business_autonomy.provider_incident_registry import FileProviderInc
 from runtime.business_autonomy.provider_live_probe_runtime import ProviderLiveProbeRuntime
 from runtime.business_autonomy.provider_live_sync_runtime import ProviderLiveSyncRuntime
 from runtime.business_autonomy.provider_pagination_walkers import ProviderPaginationWalkers
-from runtime.business_autonomy.provider_queue_execution import ProviderQueueExecutionRuntime
+from runtime.business_autonomy.provider_queue_execution import ProviderQueueExecutionRuntime, read_provider_queue_jobs
 from runtime.business_autonomy.provider_response_parsers import ProviderResponseParsers
 from runtime.business_autonomy.provider_runtime_audit import ProviderRuntimeAuditRecorder
 from runtime.business_autonomy.provider_runtime_observability import ProviderRuntimeObservability
 from runtime.business_autonomy.provider_secret_versioning import ProviderSecretVersioningService
+from runtime.business_autonomy.provider_sync_history import ProviderSyncHistory
 from runtime.business_autonomy.provider_sync_runtime import ProviderSyncRuntimePlanner
 from runtime.business_autonomy.provider_sync_scheduler import ProviderSyncScheduler
 from runtime.business_autonomy.provider_transport_bindings import ProviderTransportBindings
@@ -175,10 +176,9 @@ class ProviderAdminService:
     def list_provider_export_history(self, *, tenant_id: str, business_id: str, provider_key: str, limit: int = 20) -> tuple[dict[str, Any], ...]:
         return self._live_sync_runtime().export_bridge.list_history(tenant_id=require_tenant_id(tenant_id), business_id=str(business_id).strip(), provider_key=str(provider_key).strip(), limit=limit)
     def list_provider_sync_history(self, *, tenant_id: str, business_id: str, provider_key: str, limit: int = 20) -> tuple[dict[str, Any], ...]:
-        runtime = self._live_sync_runtime()
-        return runtime.sync_history.list_for_provider(tenant_id=require_tenant_id(tenant_id), business_id=str(business_id).strip(), provider_key=str(provider_key).strip(), limit=limit)
+        return ProviderSyncHistory().list_for_provider(tenant_id=require_tenant_id(tenant_id), business_id=str(business_id).strip(), provider_key=str(provider_key).strip(), limit=limit)
     def find_provider_sync_history_jobs(self, *, tenant_id: str, business_id: str, provider_key: str, queue_job_ids: tuple[str, ...]) -> dict[str, dict[str, Any]]:
-        return self._live_sync_runtime().sync_history.find_for_queue_jobs(tenant_id=require_tenant_id(tenant_id), business_id=str(business_id).strip(), provider_key=str(provider_key).strip(), queue_job_ids=queue_job_ids)
+        return ProviderSyncHistory().find_for_queue_jobs(tenant_id=require_tenant_id(tenant_id), business_id=str(business_id).strip(), provider_key=str(provider_key).strip(), queue_job_ids=queue_job_ids)
     def list_provider_runtime_incidents(self, *, tenant_id: str, business_id: str, provider_key: str, limit: int = 50) -> tuple[dict[str, Any], ...]:
         return FileProviderIncidentRegistry().list_for_provider(tenant_id=require_tenant_id(tenant_id), business_id=str(business_id).strip(), provider_key=str(provider_key).strip(), limit=limit)
     def describe_provider_response_parser(self, *, provider_key: str) -> dict[str, Any]:
@@ -525,9 +525,8 @@ class ProviderAdminService:
         elif result is not None:
             worker = {'worker_id': worker_id, 'replayed_from_history': 'queue_state' not in result}
         return {'dispatch': dispatch, 'worker': worker, 'result': result}
-    def list_provider_queue_jobs(self, *, tenant_id: str, business_id: str | None = None, provider_key: str, limit: int = 50) -> tuple[dict[str, Any], ...]:
-        queue_runtime = self._provider_queue()
-        return queue_runtime.list_jobs(tenant_id=require_tenant_id(tenant_id), business_id=None if business_id in {None, ''} else str(business_id).strip(), provider_key=str(provider_key).strip(), limit=limit)
+    def list_provider_queue_jobs(self, *, tenant_id: str, business_id: str | None = None, provider_key: str, limit: int = 50, view: str = "due") -> tuple[dict[str, Any], ...]:
+        return read_provider_queue_jobs(tenant_id=require_tenant_id(tenant_id), business_id=None if business_id in {None, ''} else str(business_id).strip(), provider_key=str(provider_key).strip(), limit=limit, view=view)
     def describe_provider_live_client(self, *, provider_key: str) -> dict[str, Any]:
         provider = self.provider_registry.get(provider_key)
         transport = self._live_transports().get(provider.provider_key)

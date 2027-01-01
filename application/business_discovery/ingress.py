@@ -20,7 +20,13 @@ from application.ontology.event_fact_lifecycle import (
 from contracts.event_store import BUSINESS_FACT_EVENT_TYPE, BusinessFactV1, EventStore, supports_event_store
 from reliability.idempotency_contract import IdempotencyStore
 from runtime.state import StateSynthesisEngine, StateSynthesisRequest
-from runtime.state.state_contract import StateEvidenceRef, StateObservation, StateSynthesizedSnapshot
+from runtime.state.state_contract import (
+    PROVIDER_EVIDENCE_IDS_META,
+    StateEvidenceRef,
+    StateObservation,
+    StateSynthesizedSnapshot,
+    provider_evidence_ids,
+)
 from shared.types import require_nonempty_text as _required
 from storage.evidence_store import EvidenceRecord, EvidenceStore
 
@@ -244,20 +250,19 @@ class OwnerBusinessAssertionIngress:
             tenant_id=tenant_id,
             business_id=business_id,
         )
-        if replayed and base_snapshot is not None:
+        if base_snapshot is not None:
             projected_field = base_snapshot.fields.get(spec.field_path)
-            projected_fact_id = (
-                str(projected_field.meta.get("business_discovery_fact_id") or "")
-                if projected_field is not None
-                else ""
-            )
-            if projected_fact_id == durable.fact_id:
+            if projected_field is not None and (
+                str(projected_field.meta.get("business_discovery_fact_id") or "") == durable.fact_id
+                or projected_field.observed_at_ms >= durable.observed_at_ms
+                or projected_field.recorded_at_ms >= (durable.recorded_at_ms or durable.observed_at_ms)
+            ):
                 return OwnerAssertionIngressResult(
                     fact_id=durable.fact_id,
                     evidence_id=evidence_id,
                     state_id=base_snapshot.state_id,
                     field_path=spec.field_path,
-                    replayed=True,
+                    replayed=replayed,
                 )
 
         snapshot = self._project_fact(
@@ -324,6 +329,7 @@ class OwnerBusinessAssertionIngress:
                 now_ms=max(
                     int(durable.recorded_at_ms or durable.observed_at_ms),
                     int(durable.observed_at_ms),
+                    0 if base_snapshot is None else base_snapshot.synthesized_at_ms,
                 ),
                 observations=(observation,),
                 base_snapshot=base_snapshot,
@@ -540,7 +546,6 @@ def _owner_evidence(
 
 
 CANON_BUSINESS_DISCOVERY_PROVIDER_OBSERVATION_INGRESS = True
-_PROVIDER_EVIDENCE_IDS_META = "business_discovery_provider_evidence_ids"
 _PROVIDER_SOURCE_PRIORITY = 90
 _PROVIDER_CONFIDENCE = 1.0
 _ALLOWED_OBSERVATION_KEYS = frozenset({"field_key", "value", "unknown"})
@@ -594,92 +599,43 @@ class ProviderBusinessObservationIngress:
             tenant_id=tenant,
             business_id=business,
         )
-        already_seen = {
-            str(item)
-            for item in (
-                ()
-                if base_snapshot is None
-                else base_snapshot.meta.get(_PROVIDER_EVIDENCE_IDS_META, ())
-            )
-            if str(item)
-        }
-
-        owner_by_key: dict[str, StateObservation | None] = {}
-        provider_observations: list[StateObservation] = []
-        verified_fields: list[str] = []
-        conflicted_fields: list[str] = []
-        observed_fields: list[str] = []
-        for spec, value, unknown in rows:
-            owner = self._latest_owner_observation(
-                tenant_id=tenant,
-                business_id=business,
-                spec=spec,
-            )
-            owner_by_key[spec.key] = owner
-            relation = _provider_relation(owner=owner, value=value, unknown=unknown)
-            if relation == "VERIFIED":
-                verified_fields.append(spec.key)
-            elif relation == "CONFLICTED":
-                conflicted_fields.append(spec.key)
-            observed_fields.append(spec.key)
-            provider_observations.append(
-                self._provider_observation(
-                    evidence=evidence,
-                    spec=spec,
-                    value=value,
-                    unknown=unknown,
-                    relation=relation,
-                )
-            )
-
-        if evidence_key in already_seen and base_snapshot is not None:
-            return ProviderObservationIngressResult(
-                evidence_id=evidence_key,
-                state_id=base_snapshot.state_id,
-                observed_fields=tuple(observed_fields),
-                verified_fields=tuple(verified_fields),
-                conflicted_fields=tuple(conflicted_fields),
-                replayed=True,
-            )
-
-        candidates: list[StateObservation] = []
-        for spec, _, _ in rows:
-            owner = owner_by_key[spec.key]
-            if owner is not None:
-                candidates.append(owner)
-        candidates.extend(provider_observations)
-
-        observed_ms = _datetime_ms(evidence.observed_at)
-        recorded_ms = _datetime_ms(evidence.created_at)
-        now_ms = max(
-            observed_ms,
-            recorded_ms,
-            0 if base_snapshot is None else int(base_snapshot.synthesized_at_ms),
-        )
-        previous_meta = {} if base_snapshot is None else dict(base_snapshot.meta)
-        seen = tuple(sorted({*already_seen, evidence_key}))
-        snapshot = self._state.synthesize(
-            StateSynthesisRequest(
-                tenant_id=tenant,
-                business_id=business,
-                now_ms=now_ms,
-                observations=tuple(candidates),
-                base_snapshot=base_snapshot,
+        if base_snapshot is not None and (base_snapshot.tenant_id, base_snapshot.business_id) != (tenant, business):
+            raise ValueError("provider reconciliation base scope mismatch")
+        already_seen = provider_evidence_ids({} if base_snapshot is None else base_snapshot.meta)
+        replayed = evidence_key in already_seen
+        snapshot = base_snapshot
+        if not replayed:
+            candidates = []
+            for spec, value, unknown in rows:
+                owner = self._latest_owner_observation(tenant_id=tenant, business_id=business, spec=spec)
+                if owner is not None:
+                    candidates.append(owner)
+                candidates.append(self._provider_observation(
+                    evidence=evidence, spec=spec, value=value, unknown=unknown,
+                    relation=_provider_relation(owner=owner, value=value, unknown=unknown),
+                ))
+            # A newly consumed evidence ID must advance state identity for CAS even if its field loses arbitration.
+            now_ms = max(_datetime_ms(evidence.observed_at), _datetime_ms(evidence.created_at),
+                         0 if base_snapshot is None else base_snapshot.synthesized_at_ms + 1)
+            snapshot = self._state.synthesize(StateSynthesisRequest(
+                tenant_id=tenant, business_id=business, now_ms=now_ms,
+                observations=tuple(candidates), base_snapshot=base_snapshot,
                 correlation_id=f"business-discovery-provider:{evidence_key}",
-                meta={
-                    **previous_meta,
-                    "ingress": "business_discovery.provider_observation",
-                    _PROVIDER_EVIDENCE_IDS_META: seen,
-                },
-            )
-        )
+                meta={"ingress": "business_discovery.provider_observation", PROVIDER_EVIDENCE_IDS_META: (evidence_key,)},
+            ))
+        verified_fields, conflicted_fields = [], []
+        for spec, _, _ in rows:
+            field = snapshot.fields.get(spec.field_path)
+            if field is None or field.meta.get("provider_evidence_id") != evidence_key:
+                continue
+            if field.conflict:
+                conflicted_fields.append(spec.key)
+            elif field.meta.get("epistemic_status") == "VERIFIED":
+                verified_fields.append(spec.key)
         return ProviderObservationIngressResult(
-            evidence_id=evidence_key,
-            state_id=snapshot.state_id,
-            observed_fields=tuple(observed_fields),
-            verified_fields=tuple(verified_fields),
-            conflicted_fields=tuple(conflicted_fields),
-            replayed=False,
+            evidence_id=evidence_key, state_id=snapshot.state_id,
+            observed_fields=tuple(spec.key for spec, _, _ in rows),
+            verified_fields=tuple(verified_fields), conflicted_fields=tuple(conflicted_fields), replayed=replayed,
         )
 
     @staticmethod

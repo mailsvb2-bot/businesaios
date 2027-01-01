@@ -394,8 +394,12 @@ def test_owner_bootstrap_coalesces_only_same_scope_pending_initial_gets_and_keep
     assert 'if ([401, 403].includes(reason?.httpStatus))' in programs
     assert 'catalogDenied.current = true;' in programs
     assert '++catalogGeneration.current.programs;' in programs and '++catalogGeneration.current.drafts;' in programs
-    assert '(revision === 0 ? initialGetJson : getJson)' in services
-    assert 'setRevision(n=>n+1)' in services
+    assert 'const initial = revision === 0 && offerPage === 0 && slotPage === 0;' in services
+    assert '(initial ? initialGetJson : getJson)(pageUrl(offerPage,slotPage),headers)' in services
+    refresh_first = services.split('const refreshFirst=', 1)[1].split('useEffect', 1)[0]
+    change_page = services.split('const changePage=', 1)[1].split('const pagination=', 1)[0]
+    assert 'setRevision(n=>n+1)' in refresh_first and 'setRevision(n=>n+1)' in change_page
+    assert 'await getJson(pageUrl(0,0,slot.id),headers)' in services
     assert '(initial === true ? initialGetJson : getJson)(url, headers)' in control
     assert 'reload(true);' in control and 'await reload();' in control
     assert '(initial === true ? initialOwnerRead : getJson)(analyticsUrl, authHeaders)' in app

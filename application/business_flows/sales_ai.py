@@ -163,15 +163,17 @@ def triage_status(lead: sl.Lead, facts: list[dict[str, Any]], consent: list[dict
     return "требуется сверка — повтора нет" if any(p.get("step") == "ai_triage_attempt" for p in previous) else "новое сообщение — ждёт Вашего решения"
 
 
-def source_coordinates(store, tenant, scope, customer_id, lead, facts, consent, provider):
+def customer_bound(store, tenant, scope, customer_id, lead):
     from crm.customer_registry import CustomerRegistry
 
-    if not lead or not lead.customer_id or not scope or not customer_id or not eligible(lead):
-        return None
     try:
-        if CustomerRegistry.active_identity_owner(store, tenant_id=tenant, business_id=scope, channel=lead.source, external_subject=lead.customer_id, provider_account_id=lead.provider_account_id or (None if lead.source == "telegram" else "")) != customer_id:
-            return None
+        return bool(lead and lead.customer_id and scope and customer_id and CustomerRegistry.active_identity_owner(store, tenant_id=tenant, business_id=scope, channel=lead.source, external_subject=lead.customer_id, provider_account_id=lead.provider_account_id or (None if lead.source == "telegram" else "")) == customer_id)
     except (LookupError, ValueError, RuntimeError):
+        return False
+
+
+def source_coordinates(store, tenant, scope, customer_id, lead, facts, consent, provider):
+    if not lead or not eligible(lead) or not customer_bound(store, tenant, scope, customer_id, lead):
         return None
     text, receipt = latest_customer_evidence(facts, lead.lead_id, capture=capture_context(consent, scope, provider))
     context = review_context(lead, facts, consent, scope, provider)

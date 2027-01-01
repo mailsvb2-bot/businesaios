@@ -18,12 +18,23 @@ from tests.api.test_authenticated_runtime_effect_journey import _clean_test_envi
 
 @pytest.mark.parametrize("backend", ["sqlite", "postgres"])
 def test_owner_cost_statement_signed_journey(tmp_path, backend):
-    env={**_clean_test_environment(),"APP_ENV":"dev","STORAGE_BACKEND":"sqlite","DATA_DIR":str(tmp_path),
+    _run_isolated(tmp_path,backend)
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+def test_owner_cost_inventory_signed_journey(tmp_path, backend):
+    _run_isolated(tmp_path,backend,inventory=True)
+
+
+def _run_isolated(tmp_path,backend,inventory=False):
+    env={**_clean_test_environment(tmp_path),"APP_ENV":"dev","STORAGE_BACKEND":"sqlite","DATA_DIR":str(tmp_path),
         "BUSINESAIOS_DATA_DIR":str(tmp_path),"BUSINESAIOS_HOME":str(tmp_path/"home"),"RUNTIME_DIR":str(tmp_path/"runtime"),
         "TENANT_ID":"parent-tenant","ENV":"dev","RUN_MODE":"demo","BUSINESAIOS_KEY_PROVIDER_MASTER_KEY_PATH":str(tmp_path/"master.key"),
         "API_CONTROL_PLANE_API_KEY_PEPPER":"isolated-cost-proof","BUSINESAIOS_API_IDEMPOTENCY_PATH":str(tmp_path/"api-idem.db"),
         "BUSINESAIOS_API_KEY_STORE_PATH":str(tmp_path/"keys.json"),"BUSINESAIOS_TENANT_REGISTRY_PATH":str(tmp_path/"tenants.json"),
         "PYTHONPATH":str(Path(__file__).resolve().parents[2])}
+    if inventory:
+        env["STAGE_COST_INVENTORY_PROOF"]="1"
     if backend=="postgres":
         dsn=os.getenv("BAI_TEST_STAGE37_POSTGRES_DSN")
         if not dsn: pytest.skip("isolated stage37 PostgreSQL DSN not supplied")
@@ -32,7 +43,7 @@ def test_owner_cost_statement_signed_journey(tmp_path, backend):
         env.update(STORAGE_BACKEND="postgres",POSTGRES_DSN=dsn,BUSINESAIOS_ENABLE_POSTGRES_EVENT_STORE="1")
     result=subprocess.run([sys.executable,__file__],env=env,capture_output=True,text=True,timeout=100)
     assert result.returncode==0,result.stdout+result.stderr
-    assert "OWNER_COST_STATEMENT_VERIFIED" in result.stdout
+    assert ("OWNER_COST_INVENTORY_VERIFIED" if inventory else "OWNER_COST_STATEMENT_VERIFIED") in result.stdout
 
 
 def build_cost_proof_fixture():
@@ -95,21 +106,62 @@ def build_cost_proof_fixture():
     return SimpleNamespace(**locals())
 
 
+def seed_cost_inventory(f):
+    """Tail of a real recorded inventory, including non-admissible and foreign records."""
+    now=int(time.time()*1000)
+    for i in range(104):
+        eid=f"a-inventory-{i:03d}"
+        f.registry.record(**f.scope,expense_id=eid,idempotency_key=eid,amount="1",currency="XTR" if i==0 else "RUB",category="marketing",incurred_at_ms=now)
+    for eid,amount,category,incurred in (("a-future","1","marketing",now+86400000),("a-fraction","0.001","marketing",now),("a-tax","2","tax",now),("z-tail-extra","13","marketing",now)):
+        f.registry.record(**f.scope,expense_id=eid,idempotency_key=eid,amount=amount,currency="RUB",category=category,incurred_at_ms=incurred)
+    f.registry.record(tenant_id=f.scope["tenant_id"],business_id="foreign",expense_id="foreign-inventory",idempotency_key="foreign-inventory",amount="99",currency="RUB",category="marketing",incurred_at_ms=now)
+
+
 def _run():
     from fastapi.testclient import TestClient
 
     f=build_cost_proof_fixture()
+    inventory=os.environ.get("STAGE_COST_INVENTORY_PROOF")=="1"
+    if inventory:
+        seed_cost_inventory(f)
     surface,store,scope,actor,order,registry,headers,foreign,reversed_ids,calls,existing=(f.surface,f.store,f.scope,f.actor,f.order,f.registry,f.headers,f.foreign,f.reversed_ids,f.calls,f.existing)
     url="/business-workspace/commercial/orders/"+order.order_id+"/attribution"
     with TestClient(surface.http_app,base_url="https://testserver") as client:
-        def view():
-            response=client.get(url,headers=headers)
+        def view(query=""):
+            response=client.get(url+query,headers=headers)
             assert response.status_code==200,response.text
             body=response.json()["payload"]
             assert body["financial_evidence"]["profit_minor"] is None and not body["owner_cost_statement"]["independent_profit_verified"]
             return body["owner_cost_statement"]
         def signed(req,key,auth=headers):
             return client.post("/actions/execute",json={"action_type":"business_admin@v1","payload":{**scope,"user_id":actor,"channel":"web","op":"order_cost_statement","arg":json.dumps(req)}},headers={**auth,"x-action-id":key,"x-idempotency-key":key})
+        if inventory:
+            baseline=view()
+            assert len(baseline["available_expenses"])==100 and existing.expense_id not in {e["expense_id"] for e in baseline["available_expenses"]}
+            first=view("?expense_kind=acquisition&expense_page=0")
+            second=view("?expense_kind=acquisition&expense_page=1")
+            assert first["expense_catalog"]["total"]==105 and first["expense_catalog"]["revision"]==second["expense_catalog"]["revision"]
+            assert len(first["available_expenses"])==100 and len(second["available_expenses"])==5
+            assert all(e["category"]=="marketing" and e["currency"]=="RUB" for e in first["available_expenses"]+second["available_expenses"])
+            assert existing.expense_id in {e["expense_id"] for e in second["available_expenses"]}
+            selected=view("?expense_ids=existing-marketing&expense_ids=a-inventory-000&expense_ids=a-future&expense_ids=a-fraction&expense_ids=foreign-inventory")
+            assert selected["expense_selection"]==[{"expense_id":"existing-marketing","category":"marketing","amount":"10","currency":"RUB"}]
+            assert client.get(url+"?expense_kind=other&expense_page=0",headers=foreign).status_code==404
+            assert client.get(url+"?expense_kind=unknown",headers=headers).status_code==422
+            registry.void(**scope,expense_id="a-inventory-001",idempotency_key="inventory-void-first")
+            changed=view("?expense_kind=acquisition&expense_page=1")
+            assert changed["expense_catalog"]["revision"]!=first["expense_catalog"]["revision"] and changed["expense_catalog"]["total"]==104
+            count=len(registry.list_for_business(**scope))
+            req={"order_id":order.order_id,"anchor":baseline["anchor"],"expected_statement_id":None,"confirmed":True,"costs":{**dict.fromkeys(("acquisition","fulfilment","psp_fee","tax","overhead","other"),[]),"acquisition":[{"expense_id":existing.expense_id}]}}
+            result=signed(req,"tail-cost")
+            assert result.status_code==200 and result.json()["status"]=="verified",result.text
+            assert signed(req,"tail-cost").json()==result.json()
+            after=view("?expense_ids=existing-marketing")
+            assert after["owner_cost_minor"]==1000 and after["owner_attested_contribution_minor"]==order.amount_minor-1000
+            assert after["expense_selection"]==selected["expense_selection"] and len(registry.list_for_business(**scope))==count
+            assert calls==["checkout","lookup"]
+            print("OWNER_COST_INVENTORY_VERIFIED")
+            return
         base=view();assert base["anchor"] and base["statement_id"] is None and base["owner_attested_contribution_minor"] is None
         assert base["available_expenses"]==[{"expense_id":"existing-marketing","category":"marketing","amount":"10","currency":"RUB"}]
         req={"order_id":order.order_id,"anchor":base["anchor"],"expected_statement_id":None,"confirmed":True,"costs":{"acquisition":[{"expense_id":existing.expense_id}],"fulfilment":[{"receipt_ref":"actual-doc-1","amount_minor":5000}],"psp_fee":None,"tax":[],"overhead":[],"other":[]}}

@@ -1,0 +1,32 @@
+import assert from "node:assert/strict";
+import {pathToFileURL} from "node:url";
+const {chromium,expect}=await import(pathToFileURL(process.env.PW_MODULE));
+const origin=new URL(process.env.PROOF_UI);assert.equal(origin.protocol,"https:");assert.equal(origin.hostname,"127.0.0.1");
+const pin=process.env.PROOF_TLS_PIN;assert.match(pin,/^[A-Za-z0-9+/]{43}=$/);
+const config=await fetch(origin.origin+"/__fixture__/scope").then(r=>r.json());
+const browser=await chromium.launch({executablePath:process.env.PROOF_CHROMIUM,chromiumSandbox:true,headless:true,args:["--disable-dev-shm-usage","--ignore-certificate-errors-spki-list="+pin]});
+try {
+ const desktop=process.env.PROOF_DESKTOP==="1";
+ const page=await browser.newPage({viewport:desktop?{width:1280,height:900}:{width:390,height:844},isMobile:!desktop,hasTouch:!desktop});
+ page.setDefaultTimeout(20000);
+ await page.route("**/*",route=>new URL(route.request().url()).origin===origin.origin?route.continue():route.abort());
+ const writes=[];page.on("request",r=>{if(r.method()!=="GET")writes.push(r.method());});
+ const base=origin.origin+"/business-workspace/learning-review",headers={"X-API-Key":config.owner.key};
+ const read=async(name,expected="",key=headers)=>{const q=new URLSearchParams({policy_id:"growth@v1",subject_id:"lead",experiment_id:"exp-fixture-"+name,metric_key:"conversion_rate"});if(expected)q.set("expected_evidence",expected);const r=await page.request.get(base+"?"+q,{headers:key});assert.equal(r.status(),200);return r.json();};
+ const positive=await read("positive"), hold=await read("hold"), draft=await read("draft"), stale=await read("positive","0".repeat(64));
+ assert.equal(positive.status,"review_candidate");assert.equal(hold.status,"hold");assert.equal(draft.status,"insufficient_evidence");assert.equal(stale.status,"stale_evidence");
+ const foreign=await read("positive","",{"X-API-Key":config.other.key});assert.equal(foreign.status,"insufficient_evidence");assert.equal(foreign.result_id,undefined);
+ const counts=async()=>{const r=await page.request.get(origin.origin+"/__fixture__/counts");assert.equal(r.status(),200);return r.json();};const before=await counts();
+ await page.goto(origin.origin);const open=page.getByText("Открыть обучение на результатах экспериментов",{exact:true});await open.click();
+ const panel=page.getByRole("region",{name:"Обучение на результатах экспериментов"});const experiment=panel.getByRole("combobox").nth(0),metric=panel.getByRole("combobox").nth(1),submit=panel.getByRole("button",{name:"Проверить эксперимент",exact:true});
+ const choose=async name=>{await experiment.selectOption("exp-fixture-"+name);await metric.selectOption("conversion_rate");};const candidate=panel.getByText("Кандидат на рассмотрение",{exact:true});
+ await choose("positive");await submit.click();await expect(candidate).toBeVisible();
+ await page.route("**/learning-review?*",r=>r.fulfill({json:{...positive,experiment_id:"exp-fixture-foreign"}}));await submit.click();await expect(candidate).toBeHidden();await expect(panel.getByRole("alert")).toContainText("Доказательство не подтверждено");await page.unroute("**/learning-review?*");
+ await submit.click();await expect(candidate).toBeVisible();
+ await page.route("**/learning-review?*",r=>{assert.equal(new URL(r.request().url()).searchParams.get("expected_evidence"),positive.evidence_fingerprint);return r.fulfill({json:stale});});await panel.getByRole("button",{name:"Повторно проверить доказательство"}).click();await expect(panel.getByText("Доказательство устарело",{exact:true})).toBeVisible();await expect(panel.getByText(positive.result_id,{exact:true})).toBeHidden();await page.unroute("**/learning-review?*");
+ await choose("hold");await submit.click();await expect(panel.getByText("Изменение не рекомендовано",{exact:true})).toBeVisible();await choose("draft");await submit.click();await expect(panel.getByText("Недостаточно доказательств",{exact:true})).toBeVisible();
+ await choose("positive");let resume,arrived;const release=new Promise(r=>resume=r),arrival=new Promise(r=>arrived=r);await page.route("**/learning-review?*",async r=>{arrived();await release;await r.fulfill({json:positive});});await submit.click();await arrival;await page.getByRole("button",{name:"Переключить активность"}).click();resume();await expect(candidate).toBeHidden();await page.getByRole("button",{name:"Переключить активность"}).click();await expect(candidate).toBeHidden();await page.unroute("**/learning-review?*");
+ await page.getByRole("button",{name:"Сменить тестовый бизнес"}).click();await open.click();await expect(panel.getByRole("combobox").nth(0).locator("option")).toHaveCount(1);await expect(candidate).toBeHidden();
+ assert.deepEqual(await counts(),before);assert.deepEqual(writes,[]);
+ console.log("LEARNING_REVIEW_OWNER_BROWSER_OK: signed outcomes, mismatched experiment refused, stale exact recheck, inactive request fence, scope switch, no writes");
+}finally{await browser.close();}

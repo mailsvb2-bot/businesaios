@@ -113,3 +113,28 @@ def test_business_retire_two_step_flag_off_dry_run_then_archive_and_restore():
     log.append(r2)
     log.append(ad.retire_cancel(log, t0))
     assert ad.retire_status(log, t0)["status"] == "active" and ad.retire_cancel(log, t0) is None
+
+
+def test_native_settings_current_business_and_legacy_are_distinct():
+    # Existing role/organization authorization is exercised independently; projection must not merge two scopes.
+    facts=[{"step":"setting_set","key":"retention_days","value":"15","business_id":"a"},
+           {"step":"setting_set","key":"retention_days","value":"30","business_id":"b"},
+           {"step":"setting_set","key":"offer_url","value":"https://legacy.invalid"},
+           {"step":"setting_set","key":"greeting","value":"Legacy"}]
+    assert ad.operational_setting_views(facts,"a")==({"retention_days":"15"},{"greeting":"Legacy"})
+    assert ad.operational_setting_views(facts,"b")==({"retention_days":"30"},{"greeting":"Legacy"})
+
+
+def test_native_settings_business_switch_reuses_operational_projection(flow):
+    from tests.unit.business_flows.test_brand_discovery import _open_business
+    for bid in ('a','b'):
+        _open_business(flow,bid)
+    for key,value,bid in (('retention_days','15','a'),('retention_days','30','b'),('offer_url','https://a.invalid','a'),('offer_url','https://b.invalid','b'),('greeting','Legacy',None)):
+        flow.store.events.append({'tenant_id':'t1','user_id':'u1','event_type':'business_admin@v1','timestamp_ms':len(flow.store.events),
+            'payload':{'step':'setting_set','key':key,'value':value,**({'business_id':bid} if bid else {})}})
+    for bid,expected,other in (('a','15','30'),('b','30','15')):
+        _,text=flow.run(ops.handle_business_admin,op='setting',arg='',business_id=bid)
+        assert f'retention_days = {expected}' in text and f'retention_days = {other}' not in text
+        assert f'offer_url = https://{bid}.invalid' in text and f'offer_url = https://{"b" if bid=="a" else "a"}.invalid' not in text
+        assert 'Исторические настройки организации' in text and 'greeting = Legacy' in text
+    assert 'Выберите' in flow.run(ops.handle_business_admin,op='setting',arg='')[1]

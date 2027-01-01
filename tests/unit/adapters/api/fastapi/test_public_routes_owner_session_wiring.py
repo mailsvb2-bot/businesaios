@@ -39,7 +39,7 @@ def test_owner_session_routes_reuse_dependency_container_tenant_registry(monkeyp
     captured = _register(monkeypatch, dependency_container=SimpleNamespace(tenant_registry=registry))
     assert captured['tenant_registry'] is registry
     assert captured['owner_event_store'] is None
-    from application.decisioning.authenticated_command import durable_experiment_owner
+    from application.organization.projector import durable_experiment_owner
     assert not durable_experiment_owner(captured['owner_event_store'], 'tenant', 'business', 'actor')
 
 

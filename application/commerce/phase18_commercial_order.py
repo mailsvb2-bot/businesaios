@@ -20,6 +20,7 @@ from billing.invoice_registry import InvoiceNotFound
 from contracts.customer import CustomerStatus
 from contracts.lead import LeadLifecycleStatus
 from contracts.order import Order, OrderLifecycleStatus, OrderNotFound
+from contracts.product_contract import CommercialScope
 from core.offers.offer_catalog_resolver import OfferCatalogKey
 
 CANON_PHASE18_COMMERCIAL_PURCHASE_COORDINATOR = True
@@ -27,7 +28,7 @@ _KEY = re.compile(r"^[A-Za-z0-9:_-]{1,128}$")
 _KIND = "commercial_program"
 _FORMAT = "commercial_program_v1"
 OFFERING_ORDER_KIND = "commercial_offering"
-_OFFERING_FORMAT = "commercial_offering_v1"
+_OFFERING_FORMAT, _REVISION_FORMAT = "commercial_offering_v1", "commercial_offering_v2"
 COMMERCIAL_ORDER_KINDS = frozenset({_KIND, OFFERING_ORDER_KIND})
 
 
@@ -66,7 +67,7 @@ def _quote_fingerprint(value):
     return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 def _invoice_metadata(order_id, link):
-    product = ("offering_id", "offering_title") if "offering_id" in link else ("program_id",)
+    product = ("offering_id", "offering_title", *(("quote_revision", "direction_id") if link.get("format") == _REVISION_FORMAT else ())) if "offering_id" in link else ("program_id",)
     return {"order_id": order_id, **{key: link[key] for key in ("customer_id", "lead_id", *product, "offer_id", "catalog_id", "offer_fingerprint")}}
 
 
@@ -78,7 +79,7 @@ def read_commercial_order(orders, *, tenant_id: str, business_id: str, order_id:
     link = orders.get_order_specialization(
         order_id=order_id, tenant_id=tenant_id, business_id=business_id,
     )
-    if (link.get("format") != (_OFFERING_FORMAT if offering else _FORMAT) or
+    if (link.get("format") not in ({_OFFERING_FORMAT, _REVISION_FORMAT} if offering else {_FORMAT}) or
             (offering and ("program_id" in link or not isinstance(link.get("offering_title"), str) or not link["offering_title"] or link.get("offering_id") != link.get("offer_id"))) or
             (not offering and "offering_id" in link) or
             not all(isinstance(link.get(k), str) and link[k] for k in (
@@ -88,6 +89,10 @@ def read_commercial_order(orders, *, tenant_id: str, business_id: str, order_id:
         raise RuntimeError("commercial_order_specialization_invalid")
     if offering:
         quote = {**{k:link[k] for k in ("offering_id","offer_id","catalog_id","amount_minor","currency")}, "title":link["offering_title"]}
+        if link["format"] == _REVISION_FORMAT:
+            if not isinstance(link.get("quote_revision"), str) or not re.fullmatch(r"[0-9a-f]{64}", link["quote_revision"]) or "direction_id" not in link or (link["direction_id"] is not None and (not isinstance(link["direction_id"], str) or not link["direction_id"].strip())):
+                raise RuntimeError("commercial_offering_revision_invalid")
+            quote.update(quote_revision=link["quote_revision"], direction_id=link["direction_id"])
         if (link["catalog_id"]!="business_admin@v1" or link["currency"]!="RUB" or link["invoice_id"]!=str(uuid5(NAMESPACE_URL,"businessaios:commercial-invoice:"+order_id))
                 or _quote_fingerprint({**quote,"tenant_id":tenant_id,"business_id":business_id})!=link["offer_fingerprint"]):
             raise RuntimeError("commercial_offering_original_quote_invalid")
@@ -100,7 +105,7 @@ def bound_order_invoice(invoices, order, link, *, error="commercial_invoice_prov
     if (invoice.tenant_id != order.tenant_id or invoice.business_id != order.business_id
             or invoice.invoice_id != link["invoice_id"] or invoice.total_minor != link["amount_minor"]
             or invoice.currency != link["currency"]
-            or any(invoice.metadata.get(k) != value for k, value in _invoice_metadata(order.order_id, link).items())):
+            or any(k not in invoice.metadata or invoice.metadata[k] != value for k, value in _invoice_metadata(order.order_id, link).items())):
         raise RuntimeError(error)
     return invoice
 
@@ -109,7 +114,7 @@ def commercial_invoice_snapshot(invoices, order, link):
     try:
         invoice = bound_order_invoice(invoices, order, link)
     except InvoiceNotFound:
-        if order.order_kind != OFFERING_ORDER_KIND or order.lifecycle_status is not OrderLifecycleStatus.ACTIVE:
+        if order.lifecycle_status is not OrderLifecycleStatus.ACTIVE:
             raise
         invoice = None
     status = invoice.status.value if invoice is not None else "not_created"
@@ -121,10 +126,9 @@ def priced_business_offering(facts, *, tenant_id, business_id, offering_id):
     """Quote an existing business offering through its canonical catalog and price facts."""
     from application.business_flows import admin, catalog
 
-    all_offers = catalog.replay(facts).offerings
-    item = all_offers.get(offering_id)
-    if item is None or item.archived:
-        raise ValueError("commercial_offering_inactive_or_unowned")
+    state = catalog.replay(facts)
+    _, (item,) = catalog.resolve_commercial_scope(state, CommercialScope(tenant_id, business_id, "OFFERING", offering_id=offering_id))
+    all_offers = state.offerings
     if sum(o.title.casefold() == item.title.casefold() for o in all_offers.values()) != 1:
         raise ValueError("commercial_offering_price_title_ambiguous")
     boundary = max((i for i, p in enumerate(facts) if p.get("offering_id") == offering_id
@@ -135,7 +139,11 @@ def priced_business_offering(facts, *, tenant_id, business_id, offering_id):
     amount, currency = admin.replay(facts).prices[item.title]
     if currency != "RUB":
         raise ValueError("commercial_offering_currency_unavailable")
-    quote = dict(offering_id=offering_id, offer_id=offering_id, title=item.title, catalog_id="business_admin@v1", amount_minor=amount, currency=currency)
+    # Bind the ordered catalog/price evidence, not just its final value (ABA).
+    revision = _quote_fingerprint([{k: p.get(k) for k in ("step", "offering_id", "direction_id", "title", "description", "format", "offering", "amount_minor", "currency")} for p in facts if (p.get("offering_id") == offering_id and p.get("step") in {"offering_created", "offering_renamed", "offering_direction_set", "offering_archived", "offering_restored"})
+        or (item.direction_id and p.get("direction_id") == item.direction_id and p.get("step") in {"direction_created", "direction_edited", "direction_archived", "direction_restored"})
+        or (p.get("step") == "price_set" and p.get("offering") == item.title)])
+    quote = dict(offering_id=offering_id, offer_id=offering_id, title=item.title, catalog_id="business_admin@v1", amount_minor=amount, currency=currency, direction_id=item.direction_id, quote_revision=revision)
     return {**quote, "fingerprint": _quote_fingerprint({**quote, "tenant_id": tenant_id, "business_id": business_id})}
 
 
@@ -287,7 +295,7 @@ class CommercialProgramPurchaseService:
             order, link = None, None
         if order is not None:
             if (any(link.get(key) != val for key, val in requested.items())
-                    or link.get("currency") != currency or (offering and link.get("offer_fingerprint") != offer_fingerprint)):
+                    or link.get("currency") != currency or (offer_fingerprint is not None and link.get("offer_fingerprint") != offer_fingerprint)):
                 raise ValueError("commercial_idempotency_conflict")
         else:
             self._parties(**scope, **{product_key: product})
@@ -296,15 +304,15 @@ class CommercialProgramPurchaseService:
 
                 quote = priced_business_offering([p for _, p in flow_rows(self.events, tenant_id=tenant_id, business_id=business_id, event_type="business_admin@v1", strict=True)],
                     tenant_id=tenant_id, business_id=business_id, offering_id=product)
-                if quote["fingerprint"] != offer_fingerprint:
-                    raise ValueError("commercial_offering_quote_changed")
             else:
                 from dataclasses import asdict
 
                 quote = asdict(self.priced_offer(tenant_id=tenant_id, business_id=business_id, program_id=product, offer_id=requested["offer_id"], currency=currency))
-            link = {"format": _OFFERING_FORMAT if offering else _FORMAT, **requested, "invoice_id": invoice_id,
+            if offer_fingerprint is not None and quote["fingerprint"] != offer_fingerprint:
+                raise ValueError("commercial_offering_quote_changed" if offering else "commercial_program_quote_changed")
+            link = {"format": _REVISION_FORMAT if offering else _FORMAT, **requested, "invoice_id": invoice_id,
                     "catalog_id": quote["catalog_id"], "offer_fingerprint": quote["fingerprint"], "currency": quote["currency"], "amount_minor": quote["amount_minor"],
-                    **({"offering_title": quote["title"]} if offering else {})}
+                    **({"offering_title": quote["title"], "direction_id": quote["direction_id"], "quote_revision": quote["quote_revision"]} if offering else {})}
             scope_check()
             now = int(time.time() * 1000)
             order = self.orders.create_order(
@@ -324,22 +332,23 @@ class CommercialProgramPurchaseService:
             invoice_status=invoice.status.value, paid_minor=invoice.paid_minor,
         )
 
-    def recover_offering_invoice(self, *, tenant_id, business_id, order_id, scope_check):
+    def recover_order_invoice(self, *, tenant_id, business_id, order_id, scope_check):
         order, link = self._read(tenant_id=tenant_id, business_id=business_id, order_id=order_id)
-        if order.order_kind != OFFERING_ORDER_KIND or order.lifecycle_status is not OrderLifecycleStatus.ACTIVE:
-            raise ValueError("commercial_offering_recovery_not_active")
+        if (order.lifecycle_status is not OrderLifecycleStatus.ACTIVE or link["invoice_id"] != str(uuid5(NAMESPACE_URL, "businessaios:commercial-invoice:" + order_id))
+                or link["currency"] not in {"RUB", "XTR"} or not re.fullmatch(r"[0-9a-f]{64}", link["offer_fingerprint"])):
+            raise ValueError("commercial_invoice_recovery_invalid")
         def authorize():
             scope_check()
             self._parties(tenant_id=tenant_id, business_id=business_id, lead_id=link["lead_id"],
-                          customer_id=link["customer_id"], offering_id=link["offering_id"])
+                          customer_id=link["customer_id"], offering_id=link.get("offering_id"), program_id=link.get("program_id"))
         invoice = self._ensure_invoice(order, link, scope_check=authorize)
         if invoice.status is not InvoiceLifecycleStatus.ISSUED or invoice.paid_minor:
-            raise ValueError("commercial_offering_recovery_invoice_closed")
+            raise ValueError("commercial_invoice_recovery_invoice_closed")
         authorize()
         return invoice
 
     def _ensure_invoice(self, order, link, scope_check=lambda: None):
-        if order.order_kind != OFFERING_ORDER_KIND:
+        if self.events is None and order.order_kind != OFFERING_ORDER_KIND:
             return self._write_invoice(order, link, scope_check)
         with self.events.serialized_effect("commercial-invoice:" + order.order_id):
             scope_check()
@@ -358,9 +367,7 @@ class CommercialProgramPurchaseService:
             invoice = self.invoices.get(
                 tenant_id=tenant_id, business_id=business_id, invoice_id=invoice_id,
             )
-        except LookupError as exc:
-            if order.order_kind == OFFERING_ORDER_KIND and not isinstance(exc, InvoiceNotFound):
-                raise
+        except InvoiceNotFound:
             scope_check()
             invoice = self.invoices.create(
                 business_id=business_id,

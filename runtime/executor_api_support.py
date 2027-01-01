@@ -129,23 +129,6 @@ __all__ = [
 ]
 
 
-def build_sealed_commercial_merchant_bundle(**kwargs):
-    from runtime.executor import build_sealed_commercial_merchant_bundle as compose
-
-    return compose(**kwargs)
-
-
-
-def build_sealed_stars_commercial_merchant_bundle(**kwargs):
-    from runtime.executor import build_sealed_stars_commercial_merchant_bundle as compose
-    return compose(**kwargs)
-
-
-def build_sealed_dual_commercial_merchant_bundle(**kwargs):
-    from runtime.executor import build_sealed_dual_commercial_merchant_bundle as compose
-    return compose(**kwargs)
-
-
 def build_canonical_program_commerce(*, event_store, idempotency_store, canonical_customers,
                                      commercial_payment_adapter=None, commercial_payment_verifier=None,
                                      commercial_reversal_reader=None, commercial_merchant_id=None):
@@ -199,6 +182,10 @@ def build_canonical_program_commerce(*, event_store, idempotency_store, canonica
         canonical_programs.bind_paid_access_authority(commercial_paid_access)
     if commercial_stars_opt_in:
         from contracts.customer import CustomerIdentityStatus, CustomerStatus
+        from runtime.executor import (
+            build_sealed_dual_commercial_merchant_bundle,
+            build_sealed_stars_commercial_merchant_bundle,
+        )
 
         def canonical_stars_payer(*, tenant_id, business_id, customer_id):
             customer = canonical_customers.get_customer(
@@ -231,6 +218,8 @@ def build_canonical_program_commerce(*, event_store, idempotency_store, canonica
             payer_resolver=canonical_stars_payer,
         )
     elif commercial_yookassa_opt_in:
+        from runtime.executor import build_sealed_commercial_merchant_bundle
+
         merchant_bundle = build_sealed_commercial_merchant_bundle(
             purchases=commercial_purchases, event_store=event_store,
             idempotency_store=idempotency_store,

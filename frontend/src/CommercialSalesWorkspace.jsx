@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { reconcilePresentation } from "./commercialReconciliation.js";
 import { readGrowthCompletion } from "./matureGrowthReview.js";
+import { CommercialEngagementReview } from "./CommercialEngagementReview.jsx";
+import { classifyCostAttempt } from "./orderCostRecovery.js";
+import { PartnerOpportunityWorkspace } from "./PartnerOpportunityWorkspace.jsx";
 
 // P3-50: public brand is ClientPlatform (internal code, APIs, audit text and e-mail subject keep BusinessAIOS).
 const PUBLIC_BRAND = "ClientPlatform";
@@ -26,6 +29,8 @@ const STORY_STATES = {
   legacy_provenance_unknown: "Историческая оплата, режим кабинета не установлен"
 };
 const headersFor = (key) => ({ "X-API-Key": key });
+// An offer identifier can have several independent canonical currency quotes.
+const quoteChoiceKey=(offer,list)=>new Set(list.map(item=>item.offer_id)).size===list.length?offer.offer_id:JSON.stringify([offer.offer_id,offer.currency,offer.fingerprint]);
 const receiptIsOrder = (order) => Boolean(
   order && typeof order.order_id === "string" && order.order_id &&
   typeof order.invoice_id === "string" && order.invoice_id &&
@@ -58,7 +63,7 @@ const ORDER_REVIEW_TITLE = {
 const STAGE_TITLE = { new: "новый", discovered: "новый", engaged: "контакт подтверждён", need_known: "потребность зафиксирована", checkout: "переход к оплате", contacted: "связались", qualified: "квалифицирован", offer_presented: "предложение отправлено",
   won: "сделка", lost: "отказ", do_not_contact: "не беспокоить" };
 const MATURE_FUNNEL_STAGES = {impression_to_click:"Показы → переходы", click_to_bot_start:"Переходы → запуск бота", bot_start_to_lead:"Запуск бота → обращение", lead_to_qualification:"Обращение → квалификация", qualification_to_order:"Квалификация → заказ", order_to_payment:"Заказ → подтверждённая оплата", payment_to_repeat:"Оплата → повторная продажа"};
-const MATURE_FUNNEL_REASONS = {exact_stage_binding_unavailable:"Нет точной связи событий", qualification_not_recorded:"Квалификация не зафиксирована", prior_qualified_order_not_recorded:"Нет заказа после подтверждённой квалификации", ambiguous_invoice_binding:"Неоднозначная связь со счётом", capture_proof_unavailable:"Не хватает доказательств оплаты", capture_not_recorded_in_window:"Подтверждённая оплата не зафиксирована в окне"};
+const MATURE_FUNNEL_REASONS = {exact_stage_binding_unavailable:"Нет точной связи событий", qualification_not_recorded:"Квалификация не зафиксирована", prior_qualified_order_not_recorded:"Нет заказа после подтверждённой квалификации", ambiguous_invoice_binding:"Неоднозначная связь со счётом", capture_proof_unavailable:"Не хватает доказательств оплаты", capture_not_recorded_in_window:"Подтверждённая оплата не зафиксирована в окне", repeat_capture_not_recorded_in_window:"Новая подтверждённая оплата по тому же обращению не зафиксирована после первой оплаты в окне"};
 const MATURE_FUNNEL_DIAGNOSTICS = {creation_evidence_unavailable:"Обращения без пригодного доказательства создания (исключены)", order_without_prior_qualification:"Заказы без подтверждённой квалификации до создания", ambiguous_invoice_binding:"Заказы с неоднозначной связью счёта"};
 const NEXT_ACTION_TITLE = {review: "Разобрать обращение", clarify_need: "Уточнить потребность", prepare_offer: "Подготовить предложение", review_order: "Проверить заказ", manual_contact: "Ручной контакт"};
 const TERMINAL_LEAD = new Set(["won", "lost", "do_not_contact", "closed"]);
@@ -70,7 +75,7 @@ const leadLocalStart = (ms, timeZone) => {
   } catch { return ""; }
 };
 const qualificationCounts = (row) => [row.older_leads, row.older_captures, row.recent_leads, row.recent_captures, row.unverified_money_leads]
-  .every(v => Number.isSafeInteger(v) && v >= 0) && row.older_captures <= row.older_leads && row.recent_captures <= row.recent_leads;
+  .every(v => Number.isSafeInteger(v) && v >= 0) && row.older_captures <= row.older_leads && row.recent_captures <= row.recent_leads && row.unverified_money_leads <= row.older_leads + row.recent_leads;
 const qualificationProposalsValid = (q, tenant, business) => Array.isArray(q.experiment_proposals) &&
   q.experiment_proposals.length === q.channels.filter(row => row.historical_capture_rate !== null).length &&
   new Set(q.experiment_proposals.map(p => p?.channel)).size === q.experiment_proposals.length &&
@@ -519,50 +524,116 @@ function LeadWorkControls({ lead, work, apiBase, auth, postJson, onDone, onUncer
         <button type="button" className="ghost" disabled={!lead.next_contact_at_ms || !work.business_timezone || readbackBlocked} onClick={()=>void run("crm_next",{local_start:null,timezone:work.business_timezone,next_contact_action:null})}>Снять план</button>
         <small>Это локальный план владельца. Сообщение не отправляется автоматически.</small>
       </form>}
-      {(lead.notes || []).length ? <ul>{lead.notes.map((n, i) => <li key={i}><small>{new Date(n.at_ms).toLocaleString("ru-RU")} · {n.by || "—"}:</small> {n.text}</li>)}</ul> : null}
       </> : null}
       {status ? <p role="status">{status}</p> : null}
     </div>
   );
 }
 
+function LeadNotesHistory({lead, work, endpoint, auth, getJson, disabled, onRefresh}) {
+  const [view,setView]=useState(null), [error,setError]=useState(""), [busy,setBusy]=useState(false);
+  const mounted=useRef(true), inflight=useRef(false);
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
+  const read=async(page)=>{
+    if(disabled||inflight.current)return;
+    inflight.current=true;setBusy(true);setError("");
+    try{
+      const query=new URLSearchParams({notes_for:lead.lead_id,notes_page:String(page),notes_revision:String(lead.updated_at_ms)});
+      const row=await getJson(endpoint+"/leads?"+query,auth);
+      if(!mounted.current)return;
+      if(row?.tenant_id!==work.tenant_id||row.business_id!==work.business_id||row.lead_id!==lead.lead_id||row.note_revision!==lead.updated_at_ms||row.page!==page||
+        typeof row.more!=="boolean"||!Array.isArray(row.notes)||row.notes.length>20||(row.more&&row.notes.length!==20)||
+        row.notes.some(n=>typeof n?.text!=="string"||!Number.isSafeInteger(n.at_ms)||n.at_ms<0||!(n.by===null||typeof n.by==="string")))throw Error("Сервер не подтвердил страницу истории");
+      setView(row);
+    }catch(reason){if(mounted.current){setView(null);setError("История не подтверждена. Обновите карточку перед чтением: "+(reason?.message||"ошибка сервера"));}}
+    finally{inflight.current=false;if(mounted.current)setBusy(false);}
+  };
+  const rows=error?[]:view?.notes||lead.notes||[];
+  return <section className="recovery-box" aria-label="История заметок обращения">
+    <h4>История заметок обращения</h4>
+    {!view&&!error&&<p>Последние пять записей. Полная история доступна отдельно, в том числе у закрытых обращений.</p>}
+    {rows.length>0?<ul>{rows.map((n,i)=><li key={i}><small>{new Date(n.at_ms).toLocaleString("ru-RU")} · {n.by||"—"}:</small> {n.text}</li>)}</ul>:!error?<p>Нет заметок на этой странице.</p>:null}
+    {error?<><p role="alert">{error}</p><button type="button" className="ghost" disabled={disabled||busy} onClick={onRefresh}>Обновить карточку</button></>:view?<>
+      <p>Страница {view.page+1}{view.more?" · есть более ранние записи":" · конец истории"}.</p>
+      <button type="button" className="ghost" disabled={disabled||busy||view.page===0} onClick={()=>void read(view.page-1)}>Назад</button>
+      <button type="button" className="ghost" disabled={disabled||busy||!view.more} onClick={()=>void read(view.page+1)}>Далее</button>
+    </>:<button type="button" className="ghost" disabled={disabled||busy} onClick={()=>void read(0)}>Показать всю историю</button>}
+  </section>;
+}
+
 const ORDER_COST_LABELS = {acquisition:"Привлечение клиента",fulfilment:"Исполнение заказа",psp_fee:"Комиссия оплаты",tax:"Налоги по заказу",overhead:"Распределённые общие расходы",other:"Другие расходы"};
 const COST_EXPENSE_TYPES = {acquisition:["marketing"],fulfilment:["operations","payroll"],psp_fee:["operations"],tax:["tax"],overhead:["operations","payroll","tools"],other:["other"]};
 const COST_KEYS=Object.keys(ORDER_COST_LABELS);
+const validExpenseOptions=(rows,limit)=>Array.isArray(rows)&&rows.length<=limit&&new Set(rows.map(e=>e?.expense_id)).size===rows.length&&rows.every(e=>typeof e?.expense_id==="string"&&!!e.expense_id&&typeof e.category==="string"&&typeof e.currency==="string"&&typeof e.amount==="string"&&/^\d+(?:\.\d+)?$/.test(e.amount));
 const validOwnerCostStatement = (v,row,order,tenantId,businessId) => {
   if(v===undefined)return true;
   if(!v || v.action?.tenant_id!==tenantId || v.action?.business_id!==businessId || typeof v.action.actor_id!=="string" || !v.action.actor_id || v.independent_profit_verified!==false || typeof v.current!=="boolean" ||
     !(v.anchor===null || /^[a-f0-9]{64}$/.test(v.anchor)) || !(v.statement_id===null&&v.statement_decision_id===null&&v.inputs===null || typeof v.statement_id==="string"&&!!v.statement_id&&typeof v.statement_decision_id==="string"&&v.statement_decision_id.startsWith("api-command:"+tenantId+":")) || !Array.isArray(v.available_expenses)||v.available_expenses.length>100) return false;
-  if(!v.available_expenses.every(e=>typeof e.expense_id==="string"&&!!e.expense_id&&typeof e.category==="string"&&typeof e.currency==="string"&&typeof e.amount==="string"&&/^\d+(?:\.\d+)?$/.test(e.amount)))return false;
+  if(!validExpenseOptions(v.available_expenses,100))return false;
+  if(v.expense_selection!==undefined && (!validExpenseOptions(v.expense_selection,60)||v.expense_selection.some(e=>e.currency!==order.currency)))return false;
+  if(v.expense_catalog!==undefined){const c=v.expense_catalog;
+    if(!c||!COST_KEYS.includes(c.kind)||!Number.isSafeInteger(c.page)||c.page<0||!Number.isSafeInteger(c.total)||c.total<0||!/^[a-f0-9]{64}$/.test(c.revision)||
+       v.available_expenses.length!==Math.min(100,Math.max(0,c.total-c.page*100))||v.available_expenses.some(e=>e.currency!==order.currency||!COST_EXPENSE_TYPES[c.kind].includes(e.category)))return false;
+  }
   if(v.inputs===null)return !v.current&&v.owner_cost_minor===null&&v.owner_attested_contribution_minor===null;
   const ids=new Set();let total=0;
   if(Object.keys(v.inputs).length!==COST_KEYS.length||!COST_KEYS.every(k=>Object.hasOwn(v.inputs,k)&&(v.inputs[k]===null||Array.isArray(v.inputs[k])&&v.inputs[k].length<=10&&v.inputs[k].every(e=>{if(typeof e.expense_id!=="string"||!e.expense_id||ids.has(e.expense_id)||!Number.isSafeInteger(e.amount_minor)||e.amount_minor<=0||!Number.isSafeInteger(e.updated_at_ms))return false;ids.add(e.expense_id);total+=e.amount_minor;return true;}))))return false;
   const costs=v.current&&COST_KEYS.every(k=>v.inputs[k]!==null)?total:null;
   return v.owner_cost_minor===costs&&v.owner_attested_contribution_minor===(row.current_payment_eligible&&row.verified&&costs!==null?order.amount_minor-costs:null);
 };
-function OwnerCostStatementPanel({statement,order,money,busy,onConfirm}){
+function OwnerCostStatementPanel({statement,order,money,busy,onConfirm,onReadPage}){
   const [draft,setDraft]=useState(()=>Object.fromEntries(COST_KEYS.map(k=>[k,statement.inputs?.[k]===null||!statement.inputs?null:statement.inputs[k].map(x=>({expense_id:x.expense_id}))])));
   const [prepared,setPrepared]=useState(false);
+  const [pages,setPages]=useState({}),[pageBusy,setPageBusy]=useState(null),[catalogNotice,setCatalogNotice]=useState("");
+  const known=useRef(new Map(statement.available_expenses.map(e=>[e.expense_id,e]))),pageOperation=useRef(null),mounted=useRef(true);
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
+  const loadPage=async(kind,page)=>{
+    if(busy||pageOperation.current)return;
+    const token={};pageOperation.current=token;setPageBusy(kind);setPrepared(false);setCatalogNotice("");
+    try{
+      let value=await onReadPage(kind,page);
+      if(!mounted.current||pageOperation.current!==token)return;
+      if(page>0&&pages[kind]&&pages[kind].expense_catalog.revision!==value.expense_catalog.revision){
+        value=await onReadPage(kind,0);
+        if(!mounted.current||pageOperation.current!==token)return;
+        setCatalogNotice("Список расходов изменился. Возвращаемся к первой странице.");
+      }
+      for(const expense of value.available_expenses)known.current.set(expense.expense_id,expense);
+      setPages(current=>({...current,[kind]:value}));
+    }catch(error){if(mounted.current)setCatalogNotice("Каталог расходов не подтверждён: "+(error?.message||"повторите чтение"));}
+    finally{if(pageOperation.current===token){pageOperation.current=null;if(mounted.current)setPageBusy(null);}}
+  };
   const change=(k,value)=>{setPrepared(false);setDraft(x=>({...x,[k]:value}));};
   const rowChange=(k,i,value)=>change(k,draft[k].map((x,j)=>i===j?value:x));
   const minor=(text)=>{if(typeof text!=="string"||!(order.currency==="XTR"?/^\d{1,12}$/:/^\d{1,10}(?:[.,]\d{1,2})?$/).test(text))return null;const [whole,fraction=""]=text.replace(",",".").split(".");const value=order.currency==="XTR"?Number(whole):Number(whole)*100+Number(fraction.padEnd(2,"0"));return value>0&&value<1e12?value:null;};
   const normalize=()=>Object.fromEntries(COST_KEYS.map(k=>[k,draft[k]===null?null:draft[k].map(x=>x.expense_id?{expense_id:x.expense_id}:{receipt_ref:x.receipt_ref,amount_minor:minor(x.amount)})]));
-  const valid=COST_KEYS.every(k=>draft[k]===null||draft[k].every(x=>x.expense_id||typeof x.receipt_ref==="string"&&/^[A-Za-z0-9._:-]{1,200}$/.test(x.receipt_ref)&&minor(x.amount)!==null));
+  const refs=()=>[...new Set(Object.values(draft).flatMap(rows=>(rows||[]).map(x=>x.expense_id).filter(Boolean)))].map(id=>known.current.get(id)).filter(Boolean);
+  const chosen=Object.values(draft).flatMap(rows=>(rows||[]).map(x=>x.expense_id).filter(Boolean));
+  const valid=new Set(chosen).size===chosen.length&&COST_KEYS.every(k=>draft[k]===null||draft[k].every(x=>x.expense_id&&(known.current.has(x.expense_id)||statement.inputs?.[k]?.some(row=>row.expense_id===x.expense_id))||typeof x.receipt_ref==="string"&&/^[A-Za-z0-9._:-]{1,200}$/.test(x.receipt_ref)&&minor(x.amount)!==null));
   return <section className="conversion-readiness" aria-label="Расходы по заказу и оценка маржи">
     <h4>Расходы по заказу и оценка маржи</h4><p>Здесь только классификация фактических расходов владельцем. Деньги не списываются. Независимая прибыль не подтверждена.</p>
     {statement.statement_id&&<p>{statement.current?"Состав расходов сохранён.":"Запись сохранена как история, текущие доказательства изменились."}</p>}
     <p>Подтверждённая владельцем сумма расходов: {statement.owner_cost_minor===null?"не установлена":money(statement.owner_cost_minor,order.currency)}.</p>
     <p>Маржа по подтверждённым владельцем затратам: {statement.owner_attested_contribution_minor===null?"не установлена":money(statement.owner_attested_contribution_minor,order.currency)}. Не независимая прибыль.</p>
     {statement.inputs&&<ul>{COST_KEYS.map(k=><li key={k}>{ORDER_COST_LABELS[k]}: {statement.inputs[k]===null?"неизвестно":statement.inputs[k].length?money(statement.inputs[k].reduce((n,x)=>n+x.amount_minor,0),order.currency):"явно 0"}</li>)}</ul>}
-    {!statement.anchor?<p>Нет точного факта оплаты и исполнения для новой классификации.</p>:<form onSubmit={e=>{e.preventDefault();if(!valid||busy)return;if(!prepared){setPrepared(true);return;}void onConfirm({order_id:order.order_id,anchor:statement.anchor,expected_statement_id:statement.statement_id,costs:normalize(),confirmed:true});}}>
+    {!statement.anchor?<p>Нет точного факта оплаты и исполнения для новой классификации.</p>:<form onSubmit={e=>{e.preventDefault();if(!valid||busy||pageBusy)return;if(!prepared){setPrepared(true);return;}void onConfirm({order_id:order.order_id,anchor:statement.anchor,expected_statement_id:statement.statement_id,costs:normalize(),confirmed:true},refs());}}>
       {COST_KEYS.map(k=><fieldset key={k} disabled={busy}><legend>{ORDER_COST_LABELS[k]}</legend><label>Состояние затрат<select value={draft[k]===null?"unknown":draft[k].length?"evidence":"zero"} onChange={e=>change(k,e.target.value==="unknown"?null:e.target.value==="zero"?[]:[{}])}><option value="unknown">Не знаю</option><option value="zero">Точно 0, подтверждаю</option><option value="evidence">Есть фактические расходы</option></select></label>
-        {draft[k]?.map((entry,i)=>{const available=statement.available_expenses.filter(e=>e.currency===order.currency&&COST_EXPENSE_TYPES[k].includes(e.category));const previous=statement.inputs?.[k]?.find(x=>x.expense_id===entry.expense_id);return <div key={i}><label>Запись расхода<select value={entry.expense_id|| (entry.receipt_ref!==undefined?"new":"")} onChange={e=>rowChange(k,i,e.target.value==="new"?{receipt_ref:"",amount:""}:e.target.value?{expense_id:e.target.value}:{})}><option value="">Выберите запись</option><option value="new">Записать фактический расход</option>{previous&&!available.some(e=>e.expense_id===previous.expense_id)&&<option value={previous.expense_id}>{previous.expense_id} · {money(previous.amount_minor,order.currency)}</option>}{available.map(e=><option key={e.expense_id} value={e.expense_id}>{e.expense_id} · {e.amount} {e.currency}</option>)}</select></label>
+        {!!draft[k]?.length&&<div aria-label={"Каталог расходов: "+ORDER_COST_LABELS[k]}>
+          {!pages[k]?<button type="button" className="ghost" disabled={Boolean(pageBusy)} onClick={()=>void loadPage(k,0)}>Показать все расходы</button>:<>
+            <p>Страница {pages[k].expense_catalog.page+1} из {Math.max(1,Math.ceil(pages[k].expense_catalog.total/100))}; всего {pages[k].expense_catalog.total}.</p>
+            <button type="button" className="ghost" disabled={Boolean(pageBusy)||pages[k].expense_catalog.page===0} onClick={()=>void loadPage(k,pages[k].expense_catalog.page-1)}>Назад</button>
+            <button type="button" className="ghost" disabled={Boolean(pageBusy)||(pages[k].expense_catalog.page+1)*100>=pages[k].expense_catalog.total} onClick={()=>void loadPage(k,pages[k].expense_catalog.page+1)}>Далее</button>
+            <button type="button" className="ghost" disabled={Boolean(pageBusy)} onClick={()=>void loadPage(k,0)}>Обновить список</button>
+          </>}
+        </div>}
+        {draft[k]?.map((entry,i)=>{const available=(pages[k]?.available_expenses||statement.available_expenses).filter(e=>e.currency===order.currency&&COST_EXPENSE_TYPES[k].includes(e.category));const previous=statement.inputs?.[k]?.find(x=>x.expense_id===entry.expense_id);const retained=known.current.get(entry.expense_id);return <div key={i}><label>Запись расхода<select value={entry.expense_id|| (entry.receipt_ref!==undefined?"new":"")} onChange={e=>rowChange(k,i,e.target.value==="new"?{receipt_ref:"",amount:""}:e.target.value?{expense_id:e.target.value}:{})}><option value="">Выберите запись</option><option value="new">Записать фактический расход</option>{(retained||previous)&&!available.some(e=>e.expense_id===entry.expense_id)&&<option value={entry.expense_id}>{entry.expense_id} · {retained?retained.amount+" "+retained.currency:money(previous.amount_minor,order.currency)}</option>}{available.map(e=><option key={e.expense_id} value={e.expense_id}>{e.expense_id} · {e.amount} {e.currency}</option>)}</select></label>
           {entry.receipt_ref!==undefined&&<><label>Идентификатор документа (без персональных данных)<input value={entry.receipt_ref} onChange={e=>rowChange(k,i,{...entry,receipt_ref:e.target.value})} maxLength={200}/></label><label>Сумма {order.currency}<input inputMode="decimal" value={entry.amount} onChange={e=>rowChange(k,i,{...entry,amount:e.target.value})}/></label></>}
           {draft[k].length>1&&<button type="button" className="ghost" onClick={()=>change(k,draft[k].filter((_,j)=>j!==i))}>Убрать запись</button>}</div>;})}
         {!!draft[k]?.length&&draft[k].length<10&&<button type="button" className="ghost" onClick={()=>change(k,[...draft[k],{}])}>Добавить запись</button>}
       </fieldset>)}
+      {catalogNotice&&<p role="status">{catalogNotice}</p>}
       {prepared&&<p>Подтверждение фиксирует только заявленную классификацию. «Не знаю» не считается нулём.</p>}
-      <button type="submit" disabled={busy||!valid}>{prepared?"Подтвердить расходы по заказу":"Подготовить подтверждение расходов"}</button>
+      <button type="submit" disabled={busy||Boolean(pageBusy)||!valid}>{prepared?"Подтвердить расходы по заказу":"Подготовить подтверждение расходов"}</button>
     </form>}
   </section>;
 }
@@ -637,7 +708,13 @@ export function CommercialSalesWorkspace({
   const [checkoutLinks, setCheckoutLinks] = useState({});
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [baseBusy, setBusy] = useState(false);
+  const [costBusy,setCostBusy]=useState(false);
+  const busy=baseBusy||costBusy;
+  const [costSnapshot,setCostSnapshot]=useState(null);
+  const pendingCost=useRef(null),costOperation=useRef(null);
+  const costAttempt=costSnapshot?.auth===auth&&costSnapshot.tenantId===tenantId&&costSnapshot.businessId===businessId?costSnapshot:null;
+  const setCostAttempt=value=>{pendingCost.current=value;setCostSnapshot(value);};
   const [loaded, setLoaded] = useState(false);
   const [selectedId, setSelectedId] = useState("");
   const [focusedLead, setFocusedLead] = useState("");
@@ -680,9 +757,9 @@ export function CommercialSalesWorkspace({
       const serviceReady = serviceResponse?.tenant_id === tenantId && serviceResponse?.business_id === businessId && Array.isArray(serviceResponse.offerings);
       if (!Array.isArray(programResponse?.programs) && !serviceReady) throw new Error("Каталог предложений недоступен");
       setOfferingsUnavailable(!serviceReady);
-      setOfferings(serviceReady ? serviceResponse.offerings.filter(o => o?.id && o.quote?.offering_id === o.id &&
-        o.quote.offer_id === o.id && Number.isSafeInteger(o.quote.amount_minor) && o.quote.amount_minor > 0 &&
-        o.quote.currency === "RUB" && /^[a-f0-9]{64}$/.test(o.quote.fingerprint)) : []);
+      setOfferings(serviceReady ? serviceResponse.offerings.filter(o => typeof o?.id === "string" && o.id && typeof o.title === "string").map(o => ({...o,
+        quote: o.quote?.offering_id === o.id && o.quote.offer_id === o.id && Number.isSafeInteger(o.quote.amount_minor) && o.quote.amount_minor > 0 &&
+          o.quote.currency === "RUB" && /^[a-f0-9]{64}$/.test(o.quote.fingerprint) ? o.quote : null})) : []);
       setOrders(data.orders);
       setLeads(leadResponse.leads);
       setLeadWork(leadResponse.work && Array.isArray(leadResponse.work.stages) ? leadResponse.work : null);
@@ -722,6 +799,7 @@ export function CommercialSalesWorkspace({
     setLeadContextError("");
     setLoaded(false);
     pendingRequest.current = null;
+    pendingCost.current=null;costOperation.current=null;setCostSnapshot(null);setCostBusy(false);
     if (apiKey) void refresh(controller.signal, true);
     return () => {
       reportGeneration.current++;
@@ -741,7 +819,7 @@ export function CommercialSalesWorkspace({
     if (selectedProgram.startsWith("offering:")) {
       const owned = offerings.find(item => "offering:" + item.id === selectedProgram);
       setQuoteBusy(false);
-      if (owned) setOffers([owned.quote]);
+      if (owned?.quote) setOffers([owned.quote]);
       return () => { active = false; };
     }
     setQuoteBusy(true);
@@ -749,9 +827,10 @@ export function CommercialSalesWorkspace({
       .then((result) => {
         if (!active) return;
         if (result?.program_id !== selectedProgram || !Array.isArray(result.offers) ||
-            result.offers.some((offer) => !offer.offer_id ||
+            result.offers.some((offer) => !offer.offer_id || offer.program_id!==selectedProgram ||
               !Number.isSafeInteger(offer.amount_minor) || offer.amount_minor <= 0 ||
-              !offer.currency || !offer.fingerprint)) {
+              !["RUB","XTR"].includes(offer.currency) || !/^[a-f0-9]{64}$/.test(offer.fingerprint)) ||
+            new Set(result.offers.map(offer=>JSON.stringify([offer.offer_id,offer.currency]))).size!==result.offers.length) {
           throw new Error("Каталог не подтвердил стоимость предложений");
         }
         setOffers(result.offers);
@@ -766,13 +845,13 @@ export function CommercialSalesWorkspace({
 
   const liveLead = leads.find((lead) =>
     lead.lead_id === selectedLead && lead.lifecycle_status === "active");
-  const quote = offers.find((item) => item.offer_id === selectedOffer);
+  const quote = offers.find((item) => quoteChoiceKey(item,offers) === selectedOffer);
   const existingOpenSale = Boolean(liveLead && quote && orders.some((order) =>
     order.lead_id === liveLead.lead_id &&
     order.customer_id === liveLead.customer_id &&
     (quote.offering_id ? order.offering_id === quote.offering_id : order.program_id === selectedProgram) && order.offer_id === quote.offer_id &&
     order.status === "active" &&
-    (["issued", "partially_paid", "paid"].includes(order.invoice_status) || (order.offering_id && ["not_created","draft"].includes(order.invoice_status)))));
+    ["not_created", "draft", "issued", "partially_paid", "paid"].includes(order.invoice_status)));
   const money = (minor, currency) => !Number.isSafeInteger(minor) ? "Сумма не подтверждена" :
     currency === "XTR" ? minor.toLocaleString("ru-RU") + " XTR" : (minor / 100).toLocaleString("ru-RU", {
       minimumFractionDigits: 2, maximumFractionDigits: 2
@@ -818,8 +897,11 @@ export function CommercialSalesWorkspace({
       && Array.isArray(transfer.missing) && ["verified_provider_click_identity", "conversion_export_consent", "configured_conversion_export_destination"]
         .every(reason => transfer.missing.includes(reason)) && validConversionPlan(transfer, row) && validOwnerCostStatement(row.owner_cost_statement,row,order,tenantId,businessId);
   };
-  const reviewGrowth = async (orderId = null) => {
+  const reviewGrowth = async (orderId = null, overduePage = 0, overdueRevision = null, historyPage = 0, historyRevision = null, captureFact = null, capturePage = 0) => {
     const generation = ++reviewGeneration.current;
+    const pending=pendingCost.current;
+    if(pending?.auth===auth&&pending.tenantId===tenantId&&pending.businessId===businessId&&pending.orderId===orderId)
+      setCostAttempt({...pending,state:"awaiting",readGeneration:null});
     setMatureConfirm("");
     setGrowthReview({ orderId, pending: true });
     const exactScope = (row) => row?.tenant_id === tenantId && row?.business_id === businessId;
@@ -865,7 +947,11 @@ export function CommercialSalesWorkspace({
     const validLeadReview = result => {
       const rows = result.overdue_lead_review;
       const total = Object.values(result.overdue_followup_by_stage).reduce((a,b) => a+b, 0);
-      return Array.isArray(rows) && rows.length === Math.min(total,20) &&
+      const page = result.overdue_review_page;
+      const validPage = page === undefined ? overduePage === 0 && overdueRevision === null
+        : page?.page === overduePage && page.total === total && /^[0-9a-f]{64}$/.test(page.revision || "") &&
+          (overdueRevision === null || page.revision === overdueRevision) && (overduePage === 0 || overduePage*20 < total);
+      return validPage && Array.isArray(rows) && rows.length === Math.max(0,Math.min(total-overduePage*20,20)) &&
         result.overdue_lead_review_limited === (total > 20) &&
         new Set(rows.map(row => row.lead_id)).size === rows.length &&
         rows.every(row => typeof row.lead_id === "string" && row.lead_id &&
@@ -892,7 +978,7 @@ export function CommercialSalesWorkspace({
             v.evidence_ref_count < 0 || v.evidence_refs.length !== Math.min(v.evidence_ref_count,40) ||
             new Set(v.evidence_refs).size!==v.evidence_refs.length || !v.evidence_refs.every(x=>typeof x==="string" && /^(lead_fact|order|invoice):.+/.test(x)) ||
             !v.review_lead_ids.every(x=>typeof x==="string" && x) || new Set(v.review_lead_ids).size!==v.review_lead_ids.length) return false;
-        if (i<3 || i===6) return v.previous_stage_count===null && v.current_stage_count===null && v.unknown_count===null && v.observed_loss_rate===null &&
+        if (i<3 || (i===6 && v.previous_stage_count===null)) return v.previous_stage_count===null && v.current_stage_count===null && v.unknown_count===null && v.observed_loss_rate===null &&
           v.evidence_ref_count===0 && v.review_lead_ids.length===0 && v.potential_causes.length===1 && v.potential_causes[0]==="exact_stage_binding_unavailable";
         const a=v.previous_stage_count,b=v.current_stage_count,u=v.unknown_count;
         return [a,b,u].every(x=>Number.isSafeInteger(x)&&x>=0) && b<=a && u<=a-b && (i===3 || a===stages[i-1].current_stage_count) &&
@@ -935,11 +1021,20 @@ export function CommercialSalesWorkspace({
         Array.isArray(a.saved_hypothesis_ids) && a.saved_hypothesis_ids.length<=1 && a.saved_hypothesis_ids.every(x=>typeof x==="string"&&!!x);
     };
     const validGrowthWork = (row, observed) => exactScope(row) && row.causality_proven===false && row.outreach_sent===false &&
-      typeof row.limited==="boolean" && Array.isArray(row.rows) && row.rows.length<=50 && new Set(row.rows.map(r=>r.work_fact_id)).size===row.rows.length &&
+      typeof row.limited==="boolean" && Array.isArray(row.rows) && row.rows.length<=50 &&
+      (row.history_page===undefined ? historyPage===0 && historyRevision===null : row.history_page?.page===historyPage && Number.isSafeInteger(row.history_page.total) && row.history_page.total>=0 &&
+        /^[0-9a-f]{64}$/.test(row.history_page.revision||"") && (historyRevision===null || row.history_page.revision===historyRevision) &&
+        (historyPage===0 || historyPage*50<row.history_page.total) && row.rows.length===Math.min(row.history_page.total-historyPage*50,50) && row.limited===(row.history_page.total>50)) && new Set(row.rows.map(r=>r.work_fact_id)).size===row.rows.length &&
+      (captureFact===null ? row.capture_page==null : row.capture_page?.work_fact_id===captureFact && row.capture_page.page===capturePage &&
+        row.rows.some(r=>r.work_fact_id===captureFact && r.unconfirmed_capture_orders===row.capture_page.total && capturePage*20<row.capture_page.total)) &&
       row.rows.every(r=>/^[0-9a-f]{64}$/.test(r.growth_review) && [r.hypothesis_id,r.generation_event_id,r.lead_id,r.work_fact_id].every(id=>typeof id==="string"&&!!id) &&
         [r.plan_created_ms,r.work_at_ms,r.window_end_ms,r.captured_orders,r.currently_eligible_orders].every(v=>Number.isSafeInteger(v)&&v>=0) &&
         r.plan_created_ms<r.work_at_ms && r.work_at_ms<=observed && r.window_end_ms===r.work_at_ms+30*86400000 && r.currently_eligible_orders<=r.captured_orders &&
-        (r.qualification_fact_id===null ? r.qualification_at_ms===null && r.captured_orders===0 : typeof r.qualification_fact_id==="string" && !!r.qualification_fact_id &&
+        (r.unconfirmed_capture_orders===undefined ? r.unconfirmed_capture_order_ids===undefined : Number.isSafeInteger(r.unconfirmed_capture_orders) && r.unconfirmed_capture_orders>=0 &&
+          Array.isArray(r.unconfirmed_capture_order_ids) && r.unconfirmed_capture_order_ids.length===Math.min(r.unconfirmed_capture_orders-(r.work_fact_id===captureFact?capturePage*20:0),20) &&
+          new Set(r.unconfirmed_capture_order_ids).size===r.unconfirmed_capture_order_ids.length && r.unconfirmed_capture_order_ids.every(id=>typeof id==="string" && id &&
+            !orders.some(order=>order.order_id===id && order.lead_id!==r.lead_id))) &&
+        (r.qualification_fact_id===null ? r.qualification_at_ms===null && r.captured_orders===0 && (r.unconfirmed_capture_orders??0)===0 : typeof r.qualification_fact_id==="string" && !!r.qualification_fact_id &&
           Number.isSafeInteger(r.qualification_at_ms) && r.work_at_ms<r.qualification_at_ms && r.qualification_at_ms<=Math.min(observed,r.window_end_ms)));
     const validPartnerCaptures = row => exactScope(row) && row.basis === "canonical_referral_lead_customer_pre_order_30d" &&
       row.gross_only === true && row.profit_minor === null && row.external_conversion_sent === false &&
@@ -948,7 +1043,14 @@ export function CommercialSalesWorkspace({
         Number.isSafeInteger(item.captured_orders) && Number.isSafeInteger(item.current_eligible_orders) &&
         validAmounts(item.verified_gross_minor_by_currency) && validAmounts(item.current_eligible_minor_by_currency));
     try {
-      const result = await getJson(endpoint + (orderId ? "/orders/" + encodeURIComponent(orderId) + "/attribution" : "/funnel-metrics"), auth);
+      const selectedRefs=pending?.auth===auth&&pending.tenantId===tenantId&&pending.businessId===businessId&&pending.orderId===orderId?pending.availableRefs:[];
+      const selectionQuery=selectedRefs.length?"?"+new URLSearchParams(selectedRefs.map(e=>["expense_ids",e.expense_id])).toString():"";
+      const cursor = new URLSearchParams();
+      if(overdueRevision!==null){cursor.set("overdue_page",String(overduePage));cursor.set("overdue_revision",overdueRevision);}
+      if(historyRevision!==null){cursor.set("growth_history_page",String(historyPage));cursor.set("growth_history_revision",historyRevision);}
+      if(captureFact!==null){cursor.set("growth_capture_fact",captureFact);cursor.set("growth_capture_page",String(capturePage));}
+      const dueQuery = cursor.size ? "?"+cursor.toString() : "";
+      const result = await getJson(endpoint + (orderId ? "/orders/" + encodeURIComponent(orderId) + "/attribution"+selectionQuery : "/funnel-metrics"+dueQuery), auth);
       if (generation !== reviewGeneration.current) return;
       if (orderId) {
         const row = result?.payload;
@@ -957,6 +1059,12 @@ export function CommercialSalesWorkspace({
             typeof row.learning_eligible !== "boolean" || typeof row.current_payment_eligible !== "boolean" ||
             !exactOriginAndMoney(row, orders.find(order => order.order_id === orderId))) throw Error("Несовпадение доказательств заказа");
         setGrowthReview({ orderId, attribution: row });
+        const attempt=pendingCost.current;
+        if(attempt?.auth===auth&&attempt.tenantId===tenantId&&attempt.businessId===businessId&&attempt.orderId===orderId){
+          const state=classifyCostAttempt(attempt,row);
+          if(state==="confirmed"){setCostAttempt(null);setNotice("Расходы сохранены и подтверждены сервером.");}
+          else setCostAttempt({...attempt,state,readGeneration:generation});
+        }
         return row;
       } else {
         if (!exactScope(result) || !Number.isSafeInteger(result.lead_count) || !Number.isSafeInteger(result.order_count) ||
@@ -968,6 +1076,7 @@ export function CommercialSalesWorkspace({
             (result.mature_funnel_loss != null && !validMatureFunnel(result.mature_funnel_loss,result.observed_at_ms)) ||
             (result.verified_promotion_funnel != null && !validPromotionFunnel(result.verified_promotion_funnel,result.observed_at_ms,result.lead_count)) ||
             (result.mature_qualification_advisory != null && !validMatureAdvisory(result.mature_qualification_advisory,result.mature_funnel_loss)) ||
+            (captureFact!==null && result.mature_growth_work==null) ||
             (result.mature_growth_work != null && !validGrowthWork(result.mature_growth_work,result.observed_at_ms)) ||
             (result.mature_growth_work?.review_completion != null && !readGrowthCompletion(result.mature_qualification_advisory,result.mature_growth_work)) ||
             result.net_revenue_not_computed !== true || !qualificationValid(result.buyer_qualification) || !calibrationValid(result.buyer_qualification,result.observed_at_ms) ||
@@ -976,7 +1085,7 @@ export function CommercialSalesWorkspace({
         return result;
       }
     } catch (reason) {
-      if (generation === reviewGeneration.current) setGrowthReview({ orderId, error: "Данные не подтверждены: " + (reason?.message || "ошибка сервера") });
+      if (generation === reviewGeneration.current) setGrowthReview({ orderId, error: (historyRevision!==null ? "Страница истории не подтверждена. Обновите показатели: " : overdueRevision === null ? "Данные не подтверждены: " : "Страница очереди не подтверждена. Обновите показатели: ") + (reason?.message || "ошибка сервера") });
     }
   };
   const saveMature = async (a) => {
@@ -993,15 +1102,54 @@ export function CommercialSalesWorkspace({
         "Гипотеза сохранена и подтверждена сервером. Эксперимент не запущен." : "Сохранение не подтверждено или выборка изменилась. Сначала обновите показатели.");
     } finally {setBusy(false);}
   };
-  const saveOrderCosts=async(order,statement,request)=>{
-    if(busy||!statement.anchor||request.anchor!==statement.anchor)return;
-    const generation=reviewGeneration.current,key="order-cost-"+crypto.randomUUID();setBusy(true);setNotice("Сохраняем только классификацию расходов…");
+  const dispatchCostAttempt=async(attempt)=>{
+    if(costOperation.current||pendingCost.current?.key!==attempt.key)return;
+    const token={},generation=reviewGeneration.current;
+    costOperation.current=token;setCostBusy(true);
+    setCostAttempt({...attempt,state:"awaiting",readGeneration:null});
+    setNotice("Сохраняем только классификацию расходов…");
     try{
-      try{await postJson(apiBase.replace(/\/$/,"")+"/actions/execute",{action_type:"business_admin@v1",payload:{tenant_id:tenantId,business_id:businessId,user_id:statement.action.actor_id,channel:"web",op:"order_cost_statement",arg:JSON.stringify(request)}},{...auth,"X-Action-ID":key,"X-Idempotency-Key":key});}catch(_){}
+      try{await postJson(apiBase.replace(/\/$/,"")+"/actions/execute",JSON.parse(attempt.body),{...auth,"X-Action-ID":attempt.key,"X-Idempotency-Key":attempt.key});}catch(_){}
+      if(costOperation.current!==token)return;
+      setNotice("");
       if(generation!==reviewGeneration.current)return;
-      const next=(await reviewGrowth(order.order_id))?.owner_cost_statement;
-      if(reviewGeneration.current===generation+1)setNotice(next?.statement_decision_id==="api-command:"+tenantId+":"+key&&next.current?"Расходы сохранены и подтверждены сервером.":"Сохранение не подтверждено. Обновите атрибуцию перед новым действием.");
-    }finally{if(reviewGeneration.current===generation||reviewGeneration.current===generation+1)setBusy(false);}
+      await reviewGrowth(attempt.orderId);
+    }finally{
+      if(costOperation.current===token){costOperation.current=null;setCostBusy(false);}
+    }
+  };
+  const readCostPage=async(order,statement,kind,page)=>{
+    const row=growthReview?.orderId===order.order_id&&growthReview.attribution,generation=reviewGeneration.current;
+    if(busy||row?.owner_cost_statement!==statement)throw Error("Сначала обновите карточку заказа");
+    const result=await getJson(endpoint+"/orders/"+encodeURIComponent(order.order_id)+"/attribution?"+new URLSearchParams({expense_kind:kind,expense_page:String(page)}),auth);
+    const data=result?.payload, next=data?.owner_cost_statement;
+    if(generation!==reviewGeneration.current||result?.kind!=="attribution_result"||data?.tenant_id!==tenantId||data?.business_id!==businessId||data?.chain?.conversion!==order.order_id||
+       data?.verified!==row.verified||data?.current_payment_eligible!==row.current_payment_eligible||!validOwnerCostStatement(next,data,order,tenantId,businessId)||
+       next?.anchor!==statement.anchor||next?.statement_id!==statement.statement_id||next?.statement_decision_id!==statement.statement_decision_id||next?.current!==statement.current||
+       next?.action?.actor_id!==statement.action.actor_id||next?.expense_catalog?.kind!==kind||next.expense_catalog.page!==page)throw Error("Доказательства заказа или страница изменились");
+    return next;
+  };
+  const saveOrderCosts=async(order,statement,request,selectedRefs)=>{
+    const row=growthReview?.orderId===order.order_id&&growthReview.attribution;
+    if(busy||pendingCost.current||!statement.anchor||request.anchor!==statement.anchor||
+      request.expected_statement_id!==statement.statement_id||row?.owner_cost_statement!==statement)return;
+    const key="order-cost-"+crypto.randomUUID();
+    const attempt={auth,tenantId,businessId,orderId:order.order_id,key,actor:statement.action.actor_id,
+      anchor:statement.anchor,expectedStatementId:statement.statement_id,initialCurrent:statement.current,verified:row.verified,eligible:row.current_payment_eligible,
+      availableRefs:selectedRefs.filter(e=>Object.values(request.costs).some(entries=>entries?.some(x=>x.expense_id===e.expense_id))),
+      body:JSON.stringify({action_type:"business_admin@v1",payload:{tenant_id:tenantId,business_id:businessId,user_id:statement.action.actor_id,channel:"web",op:"order_cost_statement",arg:JSON.stringify(request)}}),
+      state:"awaiting",readGeneration:null};
+    setCostAttempt(attempt);await dispatchCostAttempt(attempt);
+  };
+  const costReadCurrent=!!costAttempt&&costAttempt.readGeneration===reviewGeneration.current&&growthReview?.orderId===costAttempt.orderId&&!!growthReview.attribution;
+  const retryCost=()=>{
+    if(!busy&&costReadCurrent&&costAttempt.state==="retry"&&pendingCost.current===costAttempt)
+      void dispatchCostAttempt(costAttempt);
+  };
+  const closeCost=()=>{
+    if(!busy&&costReadCurrent&&costAttempt.state==="conflict"&&pendingCost.current===costAttempt){
+      setCostAttempt(null);setNotice("Предыдущий запрос закрыт без повторной записи. Используйте актуальные доказательства.");
+    }
   };
   const displayAmounts = (values) => Object.entries(values).map(([currency, minor]) => money(minor, currency)).join("; ") || "нет подтверждённых сумм";
   const paymentText = (o) => {
@@ -1022,11 +1170,11 @@ export function CommercialSalesWorkspace({
     return "Статус счёта: " + (o.invoice_status || "неизвестен");
   };
 
-  const showLeadContext = async (leadId, hypothesis = null) => {
+  const showLeadContext = async (leadId, hypothesis = null, force = false) => {
     if (!loaded || busy) return;
     const generation = ++contextGeneration.current;
     setGrowthSelection(hypothesis ? {leadId,fingerprint:hypothesis} : null);
-    if (leadId === focusedLead && !hypothesis) {
+    if (leadId === focusedLead && !hypothesis && !force) {
       setFocusedLead("");
       setLeadContext(null);
       setLeadContextError("");
@@ -1055,8 +1203,8 @@ export function CommercialSalesWorkspace({
     event.preventDefault();
     if (!loaded || busy || !apiKey || !liveLead || !quote ||
         !selectedProgram || existingOpenSale) return;
-    const combination = [tenantId, businessId, liveLead.lead_id,
-      liveLead.customer_id, selectedProgram, quote.offer_id].join(":");
+    const combination = JSON.stringify([tenantId, businessId, liveLead.lead_id,
+      liveLead.customer_id, selectedProgram, quote.offer_id,quote.currency,quote.fingerprint]);
     if (pendingRequest.current?.combination !== combination) {
       pendingRequest.current = { combination, key: crypto.randomUUID() };
     }
@@ -1066,11 +1214,11 @@ export function CommercialSalesWorkspace({
     try {
       const response = await postJson(endpoint + "/orders", {
         lead_id: liveLead.lead_id, customer_id: liveLead.customer_id,
-        ...(quote.offering_id ? {offering_id: quote.offering_id, offer_fingerprint: quote.fingerprint} : {program_id: selectedProgram, offer_id: quote.offer_id}),
+        ...(quote.offering_id ? {offering_id: quote.offering_id, offer_fingerprint: quote.fingerprint} : {program_id: selectedProgram, offer_id: quote.offer_id, currency: quote.currency, offer_fingerprint: quote.fingerprint}),
         idempotency_key: pendingRequest.current.key,
       }, auth);
       if (!receiptIsOrder(response) || response.amount_minor !== quote.amount_minor ||
-          response.currency !== quote.currency || (quote.offering_id ? response.offering_id !== quote.offering_id || response.program_id !== null || response.paid_minor !== 0 : response.program_id !== selectedProgram) ||
+          response.currency !== quote.currency || response.offer_fingerprint!==quote.fingerprint || (quote.offering_id ? response.offering_id !== quote.offering_id || response.offer_fingerprint !== quote.fingerprint || response.program_id !== null || response.paid_minor !== 0 : response.program_id !== selectedProgram) ||
           response.lead_id !== liveLead.lead_id ||
           response.customer_id !== liveLead.customer_id ||
           response.offer_id !== quote.offer_id) {
@@ -1080,7 +1228,7 @@ export function CommercialSalesWorkspace({
         encodeURIComponent(response.order_id), auth);
       if (!receiptIsOrder(persisted) || persisted.invoice_id !== response.invoice_id ||
           persisted.amount_minor !== response.amount_minor ||
-          persisted.currency !== response.currency || (quote.offering_id && (persisted.offering_id !== quote.offering_id || persisted.program_id !== null || persisted.checkout_supported !== false || persisted.fulfilment_supported !== false))) {
+          persisted.currency !== response.currency || persisted.offer_fingerprint!==quote.fingerprint || persisted.lead_id!==liveLead.lead_id || persisted.customer_id!==liveLead.customer_id || persisted.offer_id!==quote.offer_id || (!quote.offering_id && persisted.program_id!==selectedProgram) || (quote.offering_id && (persisted.offering_id !== quote.offering_id || persisted.offer_fingerprint !== quote.fingerprint || persisted.program_id !== null || persisted.checkout_supported !== false || persisted.fulfilment_supported !== false))) {
         throw new Error("Запись счёта не подтверждена повторным чтением");
       }
       pendingRequest.current = null;
@@ -1095,8 +1243,8 @@ export function CommercialSalesWorkspace({
     }
   };
 
-  const recoverOfferingInvoice = async (order) => {
-    if (busy || !order.offering_id || order.status !== "active" || !["not_created","draft"].includes(order.invoice_status)) return;
+  const recoverOrderInvoice = async (order) => {
+    if (busy || !receiptIsOrder(order) || order.status !== "active" || !["not_created","draft"].includes(order.invoice_status)) return;
     if (!window.confirm("Восстановить исходный счёт по сохранённой цене? Новый заказ не создаётся, оплата не проводится.")) return;
     const generation = refreshGeneration.current;
     const url = endpoint + "/orders/" + encodeURIComponent(order.order_id);
@@ -1107,9 +1255,9 @@ export function CommercialSalesWorkspace({
       const saved = await getJson(url, auth);
       if (generation !== refreshGeneration.current) return;
       if (!receiptIsOrder(saved) || saved.order_id!==order.order_id || saved.invoice_id!==order.invoice_id ||
-          saved.offering_id!==order.offering_id || saved.lead_id!==order.lead_id || saved.customer_id!==order.customer_id ||
+          saved.offering_id!==order.offering_id || saved.program_id!==order.program_id || saved.offer_id!==order.offer_id || saved.offer_fingerprint!==order.offer_fingerprint || saved.lead_id!==order.lead_id || saved.customer_id!==order.customer_id ||
           saved.amount_minor!==order.amount_minor || saved.currency!==order.currency || saved.invoice_status!=="issued" || saved.paid_minor!==0 ||
-          saved.provider_verified!==false || saved.current_payment_eligible!==false || saved.checkout_supported!==false || saved.fulfilment_supported!==false)
+          saved.provider_verified!==false || saved.current_payment_eligible!==false || (order.offering_id && (saved.checkout_supported!==false || saved.fulfilment_supported!==false)))
         throw new Error("Сохранение исходного счёта не подтверждено");
       await refresh();
       if (refreshGeneration.current===generation+1) {setReconciliation(null); setNotice("Исходный счёт восстановлен. Оплата не подтверждена.");}
@@ -1246,6 +1394,8 @@ export function CommercialSalesWorkspace({
       {error ? <div className="error-box inline-error" role="alert">{error}</div> : null}
       {notice ? <p role="status">{notice}</p> : null}
       {!loaded && !error ? <p className="muted-text">Подтверждённые данные загружаются.</p> : null}
+      {loaded?<PartnerOpportunityWorkspace key={tenantId+":"+businessId} tenantId={tenantId} businessId={businessId} endpoint={endpoint} auth={auth} postJson={postJson}
+        knownPartnerIds={[...new Set((growthReview?.metrics?.verified_partner_referral_captures?.rows||[]).map(row=>row.partner_id))]}/>:null}
       {loaded ? <div className="recovery-box" aria-label="Подтверждённые коммерческие показатели">
         <h3>Коммерческие показатели по каноническим заказам</h3>
         <button type="button" className="ghost" disabled={busy || growthReview?.pending} onClick={() => void reviewGrowth()}>Проверить показатели</button>
@@ -1271,7 +1421,14 @@ export function CommercialSalesWorkspace({
           <div aria-label="Очередь проверки обращений">
             <h4>Просроченные действия владельца</h4>
             <small>Приоритет по наблюдаемому числу просрочек этапа, затем сроку. Это не прогноз покупки, не доказанная причина потери и не разрешение на сообщение.</small>
-            {growthReview.metrics.overdue_lead_review_limited && <p>Показаны первые 20 обращений.</p>}
+            {growthReview.metrics.overdue_review_page ? (() => {
+              const {page,total,revision}=growthReview.metrics.overdue_review_page;
+              return <><p>Страница {page+1} из {Math.max(1,Math.ceil(total/20))}; всего просрочено {total}.</p>
+                <div role="group" aria-label="Страницы просроченных обращений">
+                  <button type="button" className="ghost" disabled={busy || page===0} onClick={()=>void reviewGrowth(null,page-1,revision)}>Назад</button>
+                  <button type="button" className="ghost" disabled={busy || (page+1)*20>=total} onClick={()=>void reviewGrowth(null,page+1,revision)}>Далее</button>
+                </div></>;
+            })() : growthReview.metrics.overdue_lead_review_limited && <p>Показаны первые 20 обращений. Для продолжения обновите версию сервера.</p>}
             {growthReview.metrics.overdue_lead_review.map(row => <article key={row.lead_id} className="timeline-row">
               <strong>{STAGE_TITLE[row.stage]} · {row.channel}</strong>
               <span>Следующее действие: {NEXT_ACTION_TITLE[row.next_contact_action] || "не указано"}; срок {leadLocalStart(row.due_at_ms, leadWork?.business_timezone).replace("T"," ") || "сверьте карточку"}.</span>
@@ -1285,7 +1442,7 @@ export function CommercialSalesWorkspace({
             return <section aria-label="Первые обращения по промоссылкам">
               <h4>Первые обращения по промоссылкам</h4>
               <p>Подтверждённые первые обращения VK/MAX за 90 дней: {report.verified_first_inquiries}. Открытия зарегистрированных ссылок без подтверждённой связи с первым обращением: {report.unallocated_opens}.</p>
-              <small>Это последующие результаты CRM-групп по всему бизнесу, включая другие продукты, а не рекламные показы, клики, причина продажи или атрибуция выручки кампании. Переходы считаются для зрелых обращений за первые 30 дней. Рассылка не разрешена.</small>
+              <small>Это последующие результаты CRM-групп по всему бизнесу, включая другие продукты, а не рекламные показы, клики, причина продажи или атрибуция выручки кампании. Переходы считаются для зрелых обращений за первые 30 дней. Повтор — новая подтверждённая оплата по тому же обращению после первой подтверждённой оплаты в этом окне. Рассылка не разрешена.</small>
               {report.limited && <p>Показаны 30 крупнейших групп из {report.group_count}.</p>}
               {report.rows.map(group=><article key={JSON.stringify([group.campaign_id,group.channel])} className="timeline-row">
                 <strong>Кампания {group.campaign_id} · {group.channel}</strong>
@@ -1303,7 +1460,7 @@ export function CommercialSalesWorkspace({
           })()}
           {growthReview.metrics.mature_funnel_loss && <section aria-label="Диагностика переходов зрелых обращений">
             <h4>Диагностика переходов зрелых обращений</h4>
-            <small>Только обращения, созданные 30–90 дней назад. Для каждого проверяем подтверждённые переходы за первые 30 дней; это не количество потерянных клиентов, не доказанная причина отказа и не разрешение на рассылку. Повторные заказы не удваивают обращения.</small>
+            <small>Только обращения, созданные 30–90 дней назад. Для каждого проверяем подтверждённые переходы за первые 30 дней; это не количество потерянных клиентов, не доказанная причина отказа и не разрешение на рассылку. Повтор: новая подтверждённая оплата по тому же обращению, заказ создан строго после первой подтверждённой оплаты, внутри исходного 30-дневного окна. Повторные заказы не удваивают обращения; это не метрика удержания всех клиентов.</small>
             {growthReview.metrics.mature_funnel_loss.primary_review_stage && <p>Приоритет разбора по числу неподтверждённых переходов: {MATURE_FUNNEL_STAGES[growthReview.metrics.mature_funnel_loss.primary_review_stage]}.</p>}
             {Object.entries(growthReview.metrics.mature_funnel_loss.diagnostic_counts).map(([k,v])=><p key={k}>{MATURE_FUNNEL_DIAGNOSTICS[k]}: {v}.</p>)}
             {growthReview.metrics.mature_funnel_loss.stages.map(row=><details key={row.stage_id}>
@@ -1340,11 +1497,36 @@ export function CommercialSalesWorkspace({
             {!growthReview.metrics.mature_growth_work.rows.length && <p>Пока нет записанных действий по сохранённым гипотезам.</p>}
             {growthReview.metrics.mature_growth_work.rows.map(r=><article key={r.work_fact_id} className="timeline-row">
               <strong>Обращение № {r.lead_id.slice(-8)}</strong><p>Разбор запланирован. {r.qualification_fact_id ? "Последующая квалификация подтверждена." : "Последующая квалификация не зафиксирована в окне."}</p>
-              <p>Последующих подтверждённых оплат: {r.captured_orders}; актуально подтверждённых заказов: {r.currently_eligible_orders}.</p>
+              {r.unconfirmed_capture_orders===undefined ? <p role="status">Точная хронология платежей не подтверждена этой версией сервера. Обновите отчёт после выпуска.</p> : <>
+                <p>Последующих подтверждённых оплат: {r.captured_orders}; актуально подтверждённых заказов: {r.currently_eligible_orders}.</p>
+                <p>Заказов без пригодного подтверждения оплаты в окне: {r.unconfirmed_capture_orders}. Это не доказанные потери.</p>
+                {r.unconfirmed_capture_order_ids.map(id=><button type="button" className="ghost" key={id} disabled={!orders.some(order=>order.order_id===id && order.lead_id===r.lead_id)}
+                  onClick={()=>{setSelectedId(id);void reviewGrowth(id);}}>Сверить доказательства заказа № {id.slice(-8)}</button>)}
+                {r.unconfirmed_capture_orders>20 && (()=> {
+                  const work=growthReview.metrics.mature_growth_work;
+                  if(!work.history_page || work.capture_page===undefined) return <small>Показаны первые 20 заказов. Для продолжения обновите версию сервера.</small>;
+                  const page=work.capture_page?.work_fact_id===r.work_fact_id?work.capture_page.page:0;
+                  const load=p=>void reviewGrowth(null,0,null,work.history_page.page,work.history_page.revision,r.work_fact_id,p);
+                  return <div role="group" aria-label="Страницы неподтверждённых заказов">
+                    <small>Заказы: страница {page+1} из {Math.ceil(r.unconfirmed_capture_orders/20)}.</small>
+                    <button type="button" className="ghost" disabled={busy||page===0} onClick={()=>load(page-1)}>Предыдущие заказы</button>
+                    <button type="button" className="ghost" disabled={busy||(page+1)*20>=r.unconfirmed_capture_orders} onClick={()=>load(page+1)}>Следующие заказы</button>
+                  </div>;
+                })()}
+                {r.unconfirmed_capture_order_ids.some(id=>!orders.some(order=>order.order_id===id && order.lead_id===r.lead_id)) && <small>Обновите список заказов перед сверкой.</small>}
+              </>}
+              {growthReview.metrics.observed_at_ms < r.window_end_ms && <small>30-дневное окно наблюдения ещё открыто. Итог преждевременен.</small>}
               <small>Гипотеза: {r.hypothesis_id}. Факт работы: {r.work_fact_id}. {r.qualification_fact_id ? "Факт квалификации: "+r.qualification_fact_id : ""}</small>
               <button type="button" className="ghost" disabled={!leads.some(l=>l.lead_id===r.lead_id)} onClick={()=>void showLeadContext(r.lead_id)}>Открыть обращение из истории</button>
             </article>)}
-            {growthReview.metrics.mature_growth_work.limited && <small>Показаны последние 50 действий.</small>}
+            {growthReview.metrics.mature_growth_work.history_page ? (()=> {
+              const {page,total,revision}=growthReview.metrics.mature_growth_work.history_page;
+              return <><p>Страница {page+1} из {Math.max(1,Math.ceil(total/50))}; всего действий {total}.</p>
+                <div role="group" aria-label="Страницы истории действий">
+                  <button type="button" className="ghost" disabled={busy || page===0} onClick={()=>void reviewGrowth(null,0,null,page-1,revision)}>Назад</button>
+                  <button type="button" className="ghost" disabled={busy || (page+1)*50>=total} onClick={()=>void reviewGrowth(null,0,null,page+1,revision)}>Далее</button>
+                </div></>;
+            })() : growthReview.metrics.mature_growth_work.limited && <small>Показаны последние 50 действий. Для продолжения обновите версию сервера.</small>}
           </section>}
           <div aria-label="Фактически зафиксированные потери обращений">
             <h4>Последний этап перед потерей</h4>
@@ -1381,7 +1563,7 @@ export function CommercialSalesWorkspace({
               <strong>{row.channel}</strong>
               <span>Ранний период: {row.older_captures} из {row.older_leads}; контрольный: {row.recent_captures} из {row.recent_leads}.</span>
               <span>{row.historical_capture_rate === null ? "Данных недостаточно или история неустойчива; оценки нет." : `Контрольный исторический ориентир: ${Math.round(row.historical_capture_rate * 100)}%.`}</span>
-              {row.unverified_money_leads > 0 ? <small>Не подтверждено платёжной системой: {row.unverified_money_leads} обращений. Не считаем отказами.</small> : null}
+              {row.unverified_money_leads > 0 ? <small>Недостаточно однозначных доказательств создания обращения или оплаты в срок: {row.unverified_money_leads}. Не считаем отказами.</small> : null}
             </article>)}
             <QualificationCalibration proof={growthReview.metrics.buyer_qualification.calibration_readiness} />
             <QualificationDrafts apiBase={apiBase} apiKey={apiKey} tenantId={tenantId} businessId={businessId}
@@ -1413,7 +1595,7 @@ export function CommercialSalesWorkspace({
               pendingRequest.current = null;
             }}>
               <option value="">Выберите предложение</option>
-              {offerings.map(item => <option key={"offering:" + item.id} value={"offering:" + item.id}>{item.title}</option>)}
+              {offerings.map(item => <option key={"offering:" + item.id} value={"offering:" + item.id} disabled={!item.quote}>{item.title}{!item.quote ? (item.quote_unavailable_reason === "commercial_scope_offering_unavailable" ? " · направление недоступно" : " · цена не подтверждена") : ""}</option>)}
               {programs.map((program) => (
                 <option key={program.id} value={program.id}>{program.title}</option>
               ))}
@@ -1427,7 +1609,7 @@ export function CommercialSalesWorkspace({
               }}>
               <option value="">{quoteBusy ? "Получаем цены…" : "Выберите предложение"}</option>
               {offers.map((offer) => (
-                <option key={offer.offer_id} value={offer.offer_id}>
+                <option key={quoteChoiceKey(offer,offers)} value={quoteChoiceKey(offer,offers)}>
                   {offer.offer_id} · {money(offer.amount_minor, offer.currency)}
                 </option>
               ))}
@@ -1436,7 +1618,7 @@ export function CommercialSalesWorkspace({
           {quote ? <p>Цена в каталоге: <strong>{money(quote.amount_minor, quote.currency)}</strong></p> : null}
           {!leads.some((lead) => lead.lifecycle_status === "active") ?
             <p className="muted-text">Нет действующих обращений: сначала нужен настоящий входящий диалог.</p> : null}
-          {!programs.length && !offerings.length ?
+          {!programs.length && !offerings.some(o => o.quote) ?
             <p className="muted-text">Нет предложений с подтверждённой стоимостью.</p> : null}
           {offeringsUnavailable ? <p className="muted-text">Каталог товаров и услуг не подтверждён; подготовка таких заказов недоступна.</p> : null}
           {selectedProgram && !quoteBusy && !offers.length ?
@@ -1503,6 +1685,7 @@ export function CommercialSalesWorkspace({
                   onUncertain={() => { setNotice("Результат команды не подтверждён. Сверяем текущую карточку с сервером; повторно команду не отправляли. После чтения откройте обращение снова."); setGrowthSelection(null); setFocusedLead(""); setLeadContextError(""); void refresh(); }}
                   findFollowupApproval={findFollowupApproval} />
               ) : null}
+              {focusedLead===lead.lead_id && leadWork?.tenant_id===tenantId && leadWork.business_id===businessId && leadWork.ops?.includes("crm_take") && <LeadNotesHistory key={[tenantId,businessId,leadWork.actor_id,lead.lead_id,lead.updated_at_ms].join(":")} lead={lead} work={leadWork} endpoint={endpoint} auth={auth} getJson={getJson} disabled={!loaded||busy} onRefresh={()=>void refresh()}/>}
               {focusedLead === lead.lead_id && leadContextError ? (
                 <div className="error-box inline-error" role="alert">{leadContextError}</div>
               ) : null}
@@ -1518,6 +1701,8 @@ export function CommercialSalesWorkspace({
                       leadContext.conversation_open ?
                     "История актуальна для предложения; внешнее действие требует Policy и Execution." :
                     "Клиент, лид или диалог закрыт. Предложение заблокировано."}</p>
+                  <CommercialEngagementReview key={leadContext.context_fingerprint} context={leadContext} endpoint={endpoint} auth={auth} postJson={postJson}
+                    onReread={()=>void showLeadContext(lead.lead_id,growthSelection?.leadId===lead.lead_id?growthSelection.fingerprint:null,true)}/>
                 </div>
               ) : null}
             </li>
@@ -1563,10 +1748,20 @@ export function CommercialSalesWorkspace({
                   <p><strong>{order.invoice_status==="not_created" ? "Ожидаемый счёт:" : "Счёт:"}</strong> {order.invoice_id}</p>
                   <p><strong>Предложение:</strong> {order.offering_title || order.offer_id}</p>
                   <p><strong>Учтено в Billing:</strong> {money(order.paid_minor, order.currency)}</p>
-                  {order.offering_id && order.status==="active" && ["not_created","draft"].includes(order.invoice_status) ? <button type="button" disabled={busy} onClick={()=>void recoverOfferingInvoice(order)}>Восстановить исходный счёт</button> : null}
+                  {order.status==="active" && ["not_created","draft"].includes(order.invoice_status) ? <button type="button" disabled={busy} onClick={()=>void recoverOrderInvoice(order)}>Восстановить исходный счёт</button> : null}
                   <div aria-label="Доказательства коммерческого результата">
-                    <button type="button" className="ghost" disabled={busy || growthReview?.pending || (order.offering_id && ["not_created","draft"].includes(order.invoice_status))} onClick={() => void reviewGrowth(order.order_id)}>Проверить атрибуцию</button>
+                    <button type="button" className="ghost" disabled={busy || growthReview?.pending || ["not_created","draft"].includes(order.invoice_status)} onClick={() => void reviewGrowth(order.order_id)}>Проверить атрибуцию</button>
                     {growthReview?.orderId === order.order_id && growthReview.error ? <p role="alert">{growthReview.error}</p> : null}
+                    {costAttempt?.orderId===order.order_id?<section className="conversion-readiness" aria-label="Восстановление подтверждения расходов">
+                      <p role="status">{costReadCurrent&&costAttempt.state==="retry"?"Сервер подтвердил прежнюю запись. Можно повторить только тот же запрос с прежним ключом.":
+                        costReadCurrent&&costAttempt.state==="conflict"?"Доказательства или запись изменились. Прежний запрос не будет повторён.":"Сохранение не подтверждено. Сначала сверьте серверную запись."}</p>
+                      <details><summary>Прежняя подтверждённая классификация</summary><ul>{Object.entries(JSON.parse(JSON.parse(costAttempt.body).payload.arg).costs).map(([k,entries])=>
+                        <li key={k}>{ORDER_COST_LABELS[k]}: {entries===null?"неизвестно":entries.length===0?"явно 0":entries.map(e=>e.expense_id||money(e.amount_minor,order.currency)).join("; ")}</li>)}</ul></details>
+                      <button type="button" disabled={busy||growthReview?.pending} onClick={()=>void reviewGrowth(order.order_id)}>Сверить сохранение расходов</button>
+                      {costReadCurrent&&costAttempt.state==="retry"?<button type="button" disabled={busy} onClick={retryCost}>Повторить подтверждение прежнего запроса</button>:null}
+                      {costReadCurrent&&costAttempt.state==="conflict"?<button type="button" disabled={busy} onClick={closeCost}>Закрыть прежний запрос</button>:null}
+                    </section>:null}
+                    {costAttempt&&costAttempt.orderId!==order.order_id?<p>Сначала сверьте незавершённое подтверждение расходов другого заказа.</p>:null}
                     {growthReview?.orderId === order.order_id && growthReview.attribution ? <>
                       <p>{growthReview.attribution.verified && growthReview.attribution.current_payment_eligible ? "Оплата и исполнение подтверждены" : "Полный актуальный результат не подтверждён"}.</p>
                       <p>{growthReview.attribution.first_party_origin.status === "verified_first_party"
@@ -1578,7 +1773,7 @@ export function CommercialSalesWorkspace({
                       {growthReview.attribution.financial_evidence.verified_capture_minor !== null &&
                         growthReview.attribution.financial_evidence.current_eligible_minor === null
                         ? <p>Историческая сумма не подтверждает текущую пригодность оплаты; проверка возврата или статуса обязательна.</p> : null}
-                      {growthReview.attribution.owner_cost_statement ? <OwnerCostStatementPanel key={growthReview.attribution.owner_cost_statement.statement_id||growthReview.attribution.owner_cost_statement.anchor||"unknown"} statement={growthReview.attribution.owner_cost_statement} order={order} money={money} busy={busy} onConfirm={request=>saveOrderCosts(order,growthReview.attribution.owner_cost_statement,request)}/> : <p>Расходы по этому обращению не подтверждены. Маржа и прибыль не рассчитаны.</p>}
+                      {growthReview.attribution.owner_cost_statement ? <OwnerCostStatementPanel key={growthReview.attribution.owner_cost_statement.statement_id||growthReview.attribution.owner_cost_statement.anchor||"unknown"} statement={growthReview.attribution.owner_cost_statement} order={order} money={money} busy={busy||!!costAttempt} onConfirm={(request,refs)=>saveOrderCosts(order,growthReview.attribution.owner_cost_statement,request,refs)} onReadPage={(kind,page)=>readCostPage(order,growthReview.attribution.owner_cost_statement,kind,page)}/> : <p>Расходы по этому обращению не подтверждены. Маржа и прибыль не рассчитаны.</p>}
                       {growthReview.attribution.conversion_export.first_party_candidate ? <div className="conversion-readiness" aria-label="Готовность подтверждённой конверсии">
                         <p>{growthReview.attribution.conversion_export.first_party_candidate.status === "verified_first_party"
                           ? "Внутренний результат подтверждён: кандидат на передачу, без разрешения отправки."

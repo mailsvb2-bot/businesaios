@@ -283,7 +283,7 @@ class CanonicalBlueprintLedger(BlueprintLedger):
         existing = self.get(tenant_id=blueprint.tenant_id, business_id=blueprint.business_id, blueprint_id=blueprint.blueprint_id)
         new_payload = {"business_id": blueprint.business_id, "blueprint": _blueprint_payload(blueprint), "baseline": _baseline_payload(baseline)}
         if existing is not None:
-            old_payload = {"business_id": existing[0].business_id, "blueprint": _blueprint_payload(existing[0]), "baseline": _baseline_payload(existing[1])}
+            old_payload = {"business_id": existing[0].business_id, "blueprint": _blueprint_payload(existing[0]) | {"built_at": new_payload["blueprint"]["built_at"]}, "baseline": _baseline_payload(existing[1])}  # Only the regenerated build timestamp is immaterial; immutable evidence and plan remain exact.
             if json.dumps(old_payload, sort_keys=True) != json.dumps(new_payload, sort_keys=True):
                 raise ValueError("blueprint_id_conflict")
             return

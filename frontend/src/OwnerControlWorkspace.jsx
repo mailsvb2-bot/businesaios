@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { responseMatchesOwnerScope } from "./initialOwnerReads.js";
 import { DeferredOwnerDisclosure } from "./DeferredWorkspacePanel.jsx";
+import {validateLearningCatalog,validateLearningReview} from "./learningReviewEvidence.js";
 
 const OwnerControlScope = createContext(null);
 
@@ -299,51 +300,71 @@ function RecoverySection({ baseApi, headers, getJson }) {
 }
 
 function LearningReviewSection({ baseApi, headers, getJson }) {
+  const {active,tenantId,businessId}=useContext(OwnerControlScope);
   const [catalog, catalogError, reloadCatalog] = useGatedView(`${baseApi}/business-workspace/learning-experiments`, headers, getJson);
+  const records=active&&validateLearningCatalog(catalog,tenantId,businessId);
   const [experimentId, setExperimentId] = useState("");
   const [metricKey, setMetricKey] = useState("");
-  const selected = (catalog?.experiments || []).find(item => item.experiment_id === experimentId);
+  const selected = (records || []).find(item => item.experiment_id === experimentId);
   const [review, setReview] = useState(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const generation=useRef(0),activeNow=useRef(active),inflight=useRef(false);
+  activeNow.current=active;
+  const clear=()=>{++generation.current;inflight.current=false;setReview(null);setBusy(false);setError("");};
+  useEffect(()=>{
+    clear();setExperimentId("");setMetricKey("");
+    return()=>{++generation.current;inflight.current=false;};
+  },[active,headers,tenantId,businessId,catalog]);
+  const visibleReview=active&&records&&review?.catalog===catalog&&review?.auth===headers&&review?.subject.experiment_id===experimentId&&review?.subject.metric_key===metricKey?review.value:null;
   const submit = async (event, recheck = false) => {
     event.preventDefault();
-    if (busy || !selected || !selected.metrics.includes(metricKey)) return;
-    const fingerprint = recheck ? review?.evidence_fingerprint : null;
-    setBusy(true); setReview(null); setError("");
+    if (!active||!activeNow.current||inflight.current||!selected||!selected.metrics.includes(metricKey)) return;
+    const fingerprint = recheck ? visibleReview?.evidence_fingerprint : "";
+    if(recheck&&!fingerprint)return;
+    const subject={policy_id:selected.policy_id,subject_id:selected.subject_id,experiment_id:experimentId,metric_key:metricKey};
+    const epoch=++generation.current;inflight.current=true;
+    const current=()=>epoch===generation.current&&activeNow.current;
+    setBusy(true);setReview(null);setError("");
     try {
-      const query = new URLSearchParams({ policy_id: selected.policy_id, subject_id: selected.subject_id, experiment_id: experimentId, metric_key: metricKey });
-      if (fingerprint) query.set("expected_evidence", fingerprint);
-      setReview(await getJson(`${baseApi}/business-workspace/learning-review?${query}`, headers));
-    } catch (reason) { setError("Не удалось получить доказательства: " + reason.message); }
-    finally { setBusy(false); }
+      const query=new URLSearchParams(subject);
+      if(fingerprint)query.set("expected_evidence",fingerprint);
+      const response=await getJson(`${baseApi}/business-workspace/learning-review?${query}`,headers);
+      if(!current())return;
+      const verified=validateLearningReview(response,tenantId,businessId,subject,fingerprint);
+      if(!verified)throw Error("unverified_learning_evidence");
+      setReview({value:verified,catalog,auth:headers,subject});
+    } catch { if(current())setError("Доказательство не подтверждено. Повторите проверку выбранного эксперимента."); }
+    finally {if(current()){inflight.current=false;setBusy(false);}}
   };
   return <section className="panel" aria-labelledby="learning-review-title">
     <h2 id="learning-review-title">Обучение на результатах экспериментов</h2>
     <p className="muted-text">Только анализ сохранённых результатов. Эта форма не изменяет политики и не создаёт разрешение на развёртывание.</p>
     <form onSubmit={submit}>
-      {catalogError ? <p role="alert">{catalogError}</p> : !catalog ? <p role="status">Проверяем доступ и загружаем данные…</p> : null}
-      <button type="button" className="ghost" disabled={busy} onClick={() => { setReview(null); reloadCatalog(); }}>Обновить эксперименты</button>
-      <label>Эксперимент<select required value={experimentId} disabled={busy} onChange={event => { setExperimentId(event.target.value); setMetricKey(""); setReview(null); setError(""); }}>
-        <option value="">Выберите эксперимент</option>{(catalog?.experiments || []).map(item => <option key={item.experiment_id} value={item.experiment_id}>{item.name} · {item.policy_id}</option>)}
+      {catalogError ? <p role="alert">{catalogError}</p> : !catalog||!active ? <p role="status">Проверяем доступ и загружаем данные…</p> :
+        !records?<p role="alert">Реестр экспериментов не подтверждён для текущего бизнеса.</p>:null}
+      <button type="button" className="ghost" disabled={busy||!active} onClick={() => {clear();setExperimentId("");setMetricKey("");reloadCatalog();}}>Обновить эксперименты</button>
+      <label>Эксперимент<select required value={experimentId} disabled={busy||!records} onChange={event => {clear();setExperimentId(event.target.value);setMetricKey("");}}>
+        <option value="">Выберите эксперимент</option>{(records||[]).map(item=><option key={item.experiment_id} value={item.experiment_id}>{item.name} · {item.policy_id}</option>)}
       </select></label>
-      <label>Метрика<select required value={metricKey} disabled={busy || !selected} onChange={event => { setMetricKey(event.target.value); setReview(null); setError(""); }}>
-        <option value="">Выберите метрику</option>{(selected?.metrics || []).map(metric => <option key={metric} value={metric}>{metric}</option>)}
+      <label>Метрика<select required value={metricKey} disabled={busy||!selected} onChange={event=>{clear();setMetricKey(event.target.value);}}>
+        <option value="">Выберите метрику</option>{(selected?.metrics||[]).map(metric=><option key={metric} value={metric}>{metric}</option>)}
       </select></label>
-      {selected && <p>Политика: {selected.policy_id} · субъект: {selected.subject_id}</p>}
-      <button type="submit" className="primary" disabled={busy || !selected || !selected.metrics.includes(metricKey)}>{busy ? "Проверка…" : "Проверить эксперимент"}</button>
+      {selected&&<p>Политика: {selected.policy_id} · субъект: {selected.subject_id}</p>}
+      <button type="submit" className="primary" disabled={busy||!selected||!selected.metrics.includes(metricKey)}>{busy?"Проверка…":"Проверить эксперимент"}</button>
     </form>
-    {error && <p role="alert">{error}</p>}
-    {review && <div role="status">
-      <strong>{review.status === "review_candidate" ? "Кандидат на рассмотрение" : review.status === "hold" ? "Изменение не рекомендовано" : review.status === "stale_evidence" ? "Доказательство устарело" : "Недостаточно доказательств"}</strong>
-      {review.result_id && <dl>
-        <dt>Доказательство</dt><dd>{review.result_id}</dd>
-        <dt>Выборка (контроль / эксперимент)</dt><dd>{review.control_exposures} / {review.treatment_exposures}</dd>
-        <dt>Uplift</dt><dd>{review.uplift}</dd><dt>p-value</dt><dd>{review.p_value}</dd>
-        <dt>Риск</dt><dd>{review.risk_level}</dd><dt>Рекомендация эксперимента</dt><dd>{review.rollout_decision}</dd>
+    {error&&active&&<p role="alert">{error}</p>}
+    {visibleReview&&<div role="status">
+      <strong>{visibleReview.status==="review_candidate"?"Кандидат на рассмотрение":visibleReview.status==="hold"?"Изменение не рекомендовано":visibleReview.status==="stale_evidence"?"Доказательство устарело":"Недостаточно доказательств"}</strong>
+      {visibleReview.result_id&&<dl>
+        <dt>Эксперимент</dt><dd>{visibleReview.experiment_id}</dd><dt>Метрика</dt><dd>{visibleReview.metric_key}</dd>
+        <dt>Доказательство</dt><dd>{visibleReview.result_id}</dd>
+        <dt>Выборка (контроль / эксперимент)</dt><dd>{visibleReview.control_exposures} / {visibleReview.treatment_exposures}</dd>
+        <dt>Uplift</dt><dd>{visibleReview.uplift}</dd><dt>p-value</dt><dd>{visibleReview.p_value}</dd>
+        <dt>Риск</dt><dd>{visibleReview.risk_level}</dd><dt>Рекомендация эксперимента (не разрешение)</dt><dd>{visibleReview.rollout_decision}</dd>
       </dl>}
-      <p>{review.reason || (review.reasons || []).join("; ")}</p>
-      {review.evidence_fingerprint && <button type="button" className="ghost" disabled={busy} onClick={(event) => submit(event, true)}>Повторно проверить доказательство</button>}
+      <p>{visibleReview.reason||(visibleReview.reasons||[]).join("; ")}</p>
+      {visibleReview.evidence_fingerprint&&<button type="button" className="ghost" disabled={busy} onClick={event=>submit(event,true)}>Повторно проверить доказательство</button>}
       <p>Развёртывание не авторизовано. Глобальные политики требуют полномочий платформы, а не отдельного бизнеса.</p>
     </div>}
   </section>;

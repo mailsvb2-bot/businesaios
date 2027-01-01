@@ -1,41 +1,13 @@
 from __future__ import annotations
 
-import json
-import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 from application.business_autonomy.channel_contracts import ChannelKind
 from application.business_autonomy.delayed_outcome_bridge import BusinessAutonomyDelayedOutcomeBridge
+from application.business_autonomy.guarded_service import read_distributed_state_conflict_rows
 from application.business_autonomy.provider_catalog import provider_map
-from shared.types import mapping_or_empty as _safe_mapping
-
-
-def _distributed_conflicts_state_path() -> Path:
-    return Path(os.getenv("DATA_DIR", ".")) / "runtime" / "distributed" / "append" / "distributed_state_conflicts_state.json"
-
-
-def _read_conflict_rows(limit: int) -> tuple[dict[str, Any], ...]:
-    path = _distributed_conflicts_state_path()
-    if not path.exists():
-        return ()
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return ()
-    items = _safe_mapping(payload.get("items"))
-    rows = [dict(item) for item in items.values()]
-    rows.sort(
-        key=lambda row: (
-            str(row.get("resolved_at_utc") or row.get("acknowledged_at_utc") or ""),
-            str(row.get("document") or ""),
-            str(row.get("business_id") or ""),
-        ),
-        reverse=True,
-    )
-    return tuple(rows[: max(0, int(limit))])
 
 
 def _channel_kind_value(value: object) -> str:
@@ -71,41 +43,8 @@ def provider_catalog_business_class_rows(*, limit: int = 100) -> tuple[dict[str,
     return tuple(rows)
 
 
-@dataclass(frozen=True)
-class ProviderCatalogFleetReadModel:
-    def fleet_metrics(self) -> Mapping[str, Any]:
-        providers = tuple(provider_map().values())
-        conflicts = _read_conflict_rows(limit=1000)
-        open_conflicts = sum(
-            1 for row in conflicts if str(row.get("status") or "open") != "resolved"
-        )
-        return {
-            "businesses_total": 0,
-            "healthy_capabilities": len(
-                {
-                    _channel_kind_value(getattr(item, "channel_kind", ""))
-                    for item in providers
-                    if _channel_kind_value(getattr(item, "channel_kind", ""))
-                }
-            ),
-            "pending_approvals": 0,
-            "open_conflicts": open_conflicts,
-        }
-
-    def business_class_view(self, *, limit: int = 100) -> Sequence[Mapping[str, Any]]:
-        return provider_catalog_business_class_rows(limit=limit)
-
-    def trust_capability_health(self, *, limit: int = 100) -> Sequence[Mapping[str, Any]]:
-        return ()
-
-    def approval_bottleneck_view(self, *, limit: int = 100) -> Sequence[Mapping[str, Any]]:
-        return ()
-
-    def cross_business_failures(self, *, limit: int = 100) -> Sequence[Mapping[str, Any]]:
-        return ()
-
-    def export_links(self) -> Mapping[str, Any]:
-        return {"bundle": "", "status": "not_configured"}
+class FleetOperationalEvidenceProjection:
+    """Project existing action ledger and conflict-state owners, never infer actions."""
 
     def delayed_outcome_health(self) -> Mapping[str, Any]:
         bridge = BusinessAutonomyDelayedOutcomeBridge.default()
@@ -143,6 +82,10 @@ class ProviderCatalogFleetReadModel:
             for item in bridge.list_sweep_runs(limit=limit)
         )
 
+    def delayed_outcome_action_ledger_available(self) -> bool:
+        path = BusinessAutonomyDelayedOutcomeBridge.default().action_ledger_path
+        return path is not None and path.is_file()
+
     def delayed_outcome_action_rows(self, *, limit: int = 100) -> Sequence[Mapping[str, Any]]:
         bridge = BusinessAutonomyDelayedOutcomeBridge.default()
         return tuple(
@@ -159,7 +102,44 @@ class ProviderCatalogFleetReadModel:
         )
 
     def distributed_state_conflict_rows(self, *, limit: int = 100) -> Sequence[Mapping[str, Any]]:
-        return _read_conflict_rows(limit=limit)
+        return read_distributed_state_conflict_rows(limit=limit)
 
 
-__all__ = ["ProviderCatalogFleetReadModel", "provider_catalog_business_class_rows"]
+@dataclass(frozen=True)
+class ProviderCatalogFleetReadModel(FleetOperationalEvidenceProjection):
+    def fleet_metrics(self) -> Mapping[str, Any]:
+        providers = tuple(provider_map().values())
+        conflicts = self.distributed_state_conflict_rows(limit=1000)
+        open_conflicts = sum(
+            1 for row in conflicts if str(row.get("status") or "open") != "resolved"
+        )
+        return {
+            "businesses_total": 0,
+            "healthy_capabilities": len(
+                {
+                    _channel_kind_value(getattr(item, "channel_kind", ""))
+                    for item in providers
+                    if _channel_kind_value(getattr(item, "channel_kind", ""))
+                }
+            ),
+            "pending_approvals": 0,
+            "open_conflicts": open_conflicts,
+        }
+
+    def business_class_view(self, *, limit: int = 100) -> Sequence[Mapping[str, Any]]:
+        return provider_catalog_business_class_rows(limit=limit)
+
+    def trust_capability_health(self, *, limit: int = 100) -> Sequence[Mapping[str, Any]]:
+        return ()
+
+    def approval_bottleneck_view(self, *, limit: int = 100) -> Sequence[Mapping[str, Any]]:
+        return ()
+
+    def cross_business_failures(self, *, limit: int = 100) -> Sequence[Mapping[str, Any]]:
+        return ()
+
+    def export_links(self) -> Mapping[str, Any]:
+        return {"bundle": "", "status": "not_configured"}
+
+
+__all__ = ["FleetOperationalEvidenceProjection", "ProviderCatalogFleetReadModel", "provider_catalog_business_class_rows"]

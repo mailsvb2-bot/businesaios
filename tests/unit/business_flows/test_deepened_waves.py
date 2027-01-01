@@ -139,14 +139,29 @@ def test_creative_trials_record_list_view_apply_cas(flow) -> None:
     _, text = flow.run(ops.handle_business_admin, op="ad_trials", arg="")
     assert ref in text
     _, text = flow.run(ops.handle_business_admin, op="ad_trial_view", arg=ref)
-    assert "ready A" in text and "/ad_trial_apply" in text
+    assert "ready A" in text and "/ad_trial_apply" in text and "по данным владельца" in text
     fp = text.rsplit(" ", 1)[1]
     _, text = flow.run(ops.handle_business_admin, op="ad_trial_apply", arg=f"{ref} deadbeef")
     assert "evidence changed" in text
     _, text = flow.run(ops.handle_business_admin, op="ad_trial_apply", arg=f"{ref} {fp}")
-    assert "Победитель A" in text and "ревизия 2" in text
+    assert "Победитель A" in text and "ревизия 2" in text and "рекламный бюджет не изменён" in text
     _, text = flow.run(ops.handle_business_admin, op="ad_trial_apply", arg=f"{ref} {fp}")
     assert "Не получилось" in text  # revision moved -> stale fingerprint
     _, text = flow.run(ops.handle_business_admin, op="ad_trial", arg="bad")
     assert "формат" in text
     assert {"/ad_trial", "/ad_trials", "/ad_trial_view", "/ad_trial_apply"} <= set(BUSINESS_FLOW_COMMANDS)
+
+def test_creative_trial_duplicate_job_has_no_actionable_winner(flow) -> None:
+    arms = "A:shared:5000:200:80:10;B:shared:5000:200:2:1"
+    _, text = flow.run(ops.handle_business_admin, op="ad_trial", arg=f"2026-10-01|2026-10-14|{arms}")
+    ref = text.split("/ad_trial_view ")[1].strip()
+    _, text = flow.run(ops.handle_business_admin, op="ad_trial_view", arg=ref)
+    assert "attribution_not_ready" in text and "/ad_trial_apply" not in text
+    from application.business_flows import creative_trials as ct
+    from application.business_flows import creative_winner as cw
+
+    trial = next(iter(ct.replay([e["payload"] for e in flow.store.events]).values()))
+    reviewed = cw.preview(trial)
+    _, text = flow.run(ops.handle_business_admin, op="ad_trial_apply", arg=f"{ref} {reviewed['fingerprint']}")
+    assert "not actionable" in text
+    assert not any(e["payload"].get("step") == "trial_updated" for e in flow.store.events)

@@ -10,7 +10,7 @@ from pathlib import Path
 def test_ad_funding_owner_worker(tmp_path):
     from tests.api.test_authenticated_runtime_effect_journey import _clean_test_environment
 
-    env = {**_clean_test_environment(), "APP_ENV":"dev", "BAI_BUSINESS_ROLE_BINDINGS_ENABLED":"1",
+    env = {**_clean_test_environment(tmp_path), "APP_ENV":"dev", "BAI_BUSINESS_ROLE_BINDINGS_ENABLED":"1",
            "STORAGE_BACKEND":"sqlite", "DATA_DIR":str(tmp_path), "BUSINESAIOS_DATA_DIR":str(tmp_path),
            "BUSINESAIOS_HOME":str(tmp_path/"home"), "RUNTIME_DIR":str(tmp_path/"runtime"),
            "TENANT_ID":"parent-tenant", "ENV":"dev", "RUN_MODE":"demo", "BUSINESAIOS_KEY_PROVIDER_MASTER_KEY_PATH":str(tmp_path/"master.key"),

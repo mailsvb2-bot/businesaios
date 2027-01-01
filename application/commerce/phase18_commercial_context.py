@@ -12,7 +12,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from application.commerce.phase18_commercial_access import commercial_payment_projection
+from application.commerce.phase18_commercial_access import _secure_url, commercial_payment_projection
 from application.commerce.phase18_commercial_order import (
     COMMERCIAL_ORDER_KINDS,
     bound_fulfilment_receipt,
@@ -71,7 +71,6 @@ class CommercialJourneyContext:
 
 
 def _web_lesson(item):
-    from application.commerce.phase18_commercial_checkout import _secure_url
     ref = item["content_ref"]
     public = item["content_kind"] in {"text", "task"} or _secure_url(ref)
     return {**item, "content_ref": ref if public else None,

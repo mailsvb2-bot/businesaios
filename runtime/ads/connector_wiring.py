@@ -24,6 +24,7 @@ from interfaces.ads.oauth_exchange import OAuthClientConfig, YandexOAuthExchange
 from interfaces.ads.registry import CONNECTORS, funding_capabilities
 from reliability.idempotency_contract import IdempotencyKey, IdempotencyResolution
 from reliability.idempotency_sqlite_backend import SQLiteIdempotencyStore
+from shared.asyncio_bridge import run_awaitable_sync as _run
 
 CANON_ADS_CONNECTOR_WIRING = True
 YANDEX_AUTHORIZE_URL = "https://oauth.yandex.ru/authorize"
@@ -318,19 +319,6 @@ def register_ad_provider_transport(tenant_id: str, transport: Any) -> None:
 def registered_ad_provider_transport(tenant_id: str) -> Any:
     """The one executor transport for this tenant (None when the per-connection flag is off)."""
     return _AD_PROVIDER_TRANSPORTS.get(str(tenant_id)) if per_connection_readiness_enabled() else None
-
-
-def _run(coro: Any) -> Any:
-    import asyncio
-
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return asyncio.run(coro)
-    from concurrent.futures import ThreadPoolExecutor
-
-    with ThreadPoolExecutor(max_workers=1) as pool:  # called from inside a running loop: isolate the coroutine
-        return pool.submit(asyncio.run, coro).result()
 
 
 class DirectAdProviderTransport:

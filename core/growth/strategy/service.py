@@ -3,6 +3,8 @@ from __future__ import annotations
 import time
 import uuid
 from dataclasses import replace
+from datetime import UTC, datetime
+from functools import cache
 from typing import Any
 
 from config.strategic_growth_policy import (
@@ -12,7 +14,6 @@ from config.strategic_growth_policy import (
 )
 
 from .backlog_store import (
-    append_experiment,
     append_hypothesis,
     append_score,
     append_strategy_generated,
@@ -25,7 +26,6 @@ from .backlog_store import (
 )
 from .contracts import (
     GROWTH_PARTNERSHIP_VISIBILITY_NOTE,
-    ExperimentSpecV1,
     GrowthGoalV1,
     GrowthHypothesisV1,
     GrowthSignalV1,
@@ -40,19 +40,30 @@ _GROWTH_ID_NAMESPACE = uuid.UUID("470d7825-fc2f-4ce9-bf89-f40954ecf226")
 
 
 def market_funnel_hypothesis(event_store, record, *, tenant_id, business_id, selection=None):
-    """Pure business-wide advisory: observed explicit CRM losses, not buyer or profit estimates."""
-    from datetime import UTC, datetime, timedelta
+    return next(market_funnel_hypotheses(event_store, ((record, selection),), tenant_id=tenant_id, business_id=business_id))
 
+
+def market_funnel_hypotheses(event_store, selections, *, tenant_id, business_id):
+    """One lazy, request-local CRM snapshot; every opportunity still requires exact independent proof."""
+    now = datetime.now(UTC)
+    @cache
+    def funnel_read():
+        return _sales_funnel(event_store, tenant_id=tenant_id, business_id=business_id,
+                             now_ms=int(now.timestamp()*1000), policy=DEFAULT_GROWTH_SIGNALS_POLICY)
+    for record, selection in selections:
+        yield _market_funnel_hypothesis(event_store, record, tenant_id, business_id, selection, now, funnel_read)
+
+
+def _market_funnel_hypothesis(event_store, record, tenant_id, business_id, selection, now, funnel_read):
+    from application.evidence.market_intelligence_evidence import current_public_market_observation
     from contracts.platforms.market_intelligence_provider_catalog import public_market_profile
 
-    if record is None or (record.tenant_id, record.business_id) != (tenant_id, business_id):
+    try:
+        payload, rows = current_public_market_observation(record, tenant_id, business_id, now)
+    except (AttributeError, KeyError, TypeError, ValueError):
         return None
     provider = record.source
     profile = public_market_profile(provider)
-    if (provider not in {"github_open_products", "ted_public_procurement"} or not profile
-            or record.source_type != "market_intelligence_derived" or record.verification_status != "recorded"
-            or record.labels.get("derived_kind") != profile["derived_kind"] or not record.refs):
-        return None
     ted = provider == "ted_public_procurement"
     from application.opportunity import OpportunityProjector
     from contracts.opportunity import OpportunityNotFound
@@ -62,13 +73,9 @@ def market_funnel_hypothesis(event_store, record, *, tenant_id, business_id, sel
     try:
         candidate = OpportunityProjector(event_store).public_market_candidate(tenant_id=tenant_id, business_id=business_id, opportunity_id=selection["market_opportunity_id"])
         opportunity, source, review = candidate["opportunity"], candidate["source"], candidate["review"] or {}
-        payload = record.payload["payload"]
-        summary = payload["summary"]
-        rows = payload["notices" if ted else "repositories"]
         matched = [row for row in rows if (row["url"], row["title"]) == (source["url"], source["title"])]
-        at = datetime.fromisoformat(summary["observed_at"].replace("Z", "+00:00"))
-        if (at.tzinfo is None or opportunity["lifecycle_status"] != "active" or opportunity["stage_key"] != "research_prioritized"
-                or opportunity["source_kind"] != profile["evidence_kind"] or summary["evidence_kind"] != profile["evidence_kind"]
+        if (opportunity["lifecycle_status"] != "active" or opportunity["stage_key"] != "research_prioritized"
+                or opportunity["source_kind"] != profile["evidence_kind"]
                 or source.get("provider", "github_open_products") != provider
                 or len(matched) != 1 or matched[0]["evidence"]["not_customer_count"] is not True
                 or (ted and any(source.get(field) != matched[0]["evidence"][field] for field in ("publication_date", "notice_type")))
@@ -76,14 +83,11 @@ def market_funnel_hypothesis(event_store, record, *, tenant_id, business_id, sel
                 or source.get("research_focus") not in {"customer_need", "integration_feasibility", "competitive_features"}
                 or source.get("evidence_id") != record.evidence_id or not payload.get("observation_id")
                 or source.get("observation_id") != payload["observation_id"] or review.get("observation_id") != payload["observation_id"]
-                or source.get("query") != payload["query"] or source.get("observed_at") != summary["observed_at"]):
+                or source.get("query") != payload["query"] or source.get("observed_at") != payload["summary"]["observed_at"]):
             return None
     except (OpportunityNotFound, AttributeError, KeyError, TypeError, ValueError):
         return None
-    now = datetime.now(UTC)
-    if not now - timedelta(days=14) <= at <= now:
-        return None
-    funnel = _sales_funnel(event_store, tenant_id=tenant_id, business_id=business_id, now_ms=now_ms(), policy=DEFAULT_GROWTH_SIGNALS_POLICY)
+    funnel = funnel_read()
     ranked = sorted(funnel["loss_stages"].items(), key=lambda item: (-item[1], item[0]))
     total = funnel["total"]
     if funnel["basis"] != "sales_pipeline" or total["discovered"] < 30 or not ranked or ranked[0][1] < 10 or (len(ranked) > 1 and ranked[0][1] == ranked[1][1]):
@@ -230,27 +234,6 @@ class GrowthStrategyService:
             raise RuntimeError("GROWTH_HYPOTHESIS_NOT_FOUND_OR_FOREIGN")
         return set_hypothesis_state(self._event_store, tenant_id=str(tenant_id), business_id=str(business_id), user_id=str(user_id), decision_id=str(decision_id), correlation_id=str(correlation_id), hypothesis_id=str(hypothesis_id), state="rejected", note=str(note or ""))
 
-    def create_experiment_from_hypothesis(self, *, tenant_id: str, business_id: str, user_id: str, decision_id: str, correlation_id: str, h: GrowthHypothesisV1) -> ExperimentSpecV1:
-        if h.action_hints.get("channel_selection_required"):
-            raise ValueError("GROWTH_CHANNEL_SELECTION_REQUIRED")
-        experiment_id = str(uuid.uuid5(_GROWTH_ID_NAMESPACE, f"experiment:{tenant_id}:{business_id}:{decision_id}:{h.hypothesis_id}"))
-        experiment = ExperimentSpecV1(
-            experiment_id=experiment_id,
-            tenant_id=str(tenant_id),
-            created_ms=now_ms(),
-            hypothesis_id=str(h.hypothesis_id),
-            name=str(h.title)[: self._policy.max_experiment_name_length],
-            stage=h.stage,
-            channel=h.channel,
-            primary_metric=str(h.metric or "profit_minor"),
-            duration_days=int(h.horizon_days or self._policy.default_duration_days),
-            steps=_default_steps(h, policy=self._policy),
-            payload=dict(h.action_hints or {}),
-        )
-        append_experiment(self._event_store, tenant_id=str(tenant_id), business_id=str(business_id), user_id=str(user_id), decision_id=str(decision_id), correlation_id=str(correlation_id), exp=experiment)
-        return experiment
-
-
 def _stable_hypothesis_id(*, tenant_id: str, business_id: str, decision_id: str, index: int) -> str:
     return str(uuid.uuid5(_GROWTH_ID_NAMESPACE, f"hypothesis:{tenant_id}:{business_id}:{decision_id}:{int(index)}"))
 
@@ -261,15 +244,6 @@ def _stabilize_hypotheses(hypotheses: tuple[GrowthHypothesisV1, ...], *, tenant_
         replace(h, hypothesis_id=_stable_hypothesis_id(tenant_id=str(tenant_id), business_id=str(business_id), decision_id=str(decision_id), index=index), tenant_id=str(tenant_id), business_id=str(business_id), created_ms=int(h.created_ms or created_ms))
         for index, h in enumerate(hypotheses)
     )
-
-
-def _default_steps(h: GrowthHypothesisV1, *, policy: GrowthStrategyServicePolicy = DEFAULT_GROWTH_STRATEGY_SERVICE_POLICY) -> tuple[str, ...]:
-    steps = list(policy.base_steps)
-    if h.channel in policy.paid_channels:
-        steps.insert(1, policy.paid_channel_creative_step)
-    if h.stage == "retention":
-        steps.insert(1, policy.retention_segment_step)
-    return tuple(steps)
 
 
 def _partnership_safety_hints() -> dict[str, Any]:

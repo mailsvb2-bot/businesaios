@@ -9,7 +9,6 @@ from core.events.log import EventLog
 from core.tenancy.scope import TenantScope
 
 from .contracts import (
-    ExperimentSpecV1,
     GrowthGoalV1,
     GrowthHypothesisV1,
     GrowthSignalV1,
@@ -17,7 +16,6 @@ from .contracts import (
     StrategyPlanV1,
 )
 from .event_types import (
-    GROWTH_EXPERIMENT_CREATED,
     GROWTH_HYPOTHESIS_CREATED,
     GROWTH_HYPOTHESIS_SCORED,
     GROWTH_HYPOTHESIS_STATE,
@@ -244,22 +242,6 @@ def set_hypothesis_state(
                           decision_id=decision_id, correlation_id=correlation_id, event_type=GROWTH_HYPOTHESIS_STATE,
                           subject=f"state:{hypothesis_id}:{state}", timestamp_ms=now_ms(),
                           hypothesis_id=str(hypothesis_id), state=str(state), note=str(note))
-
-
-def append_experiment(
-    event_store: Any,
-    *,
-    tenant_id: str,
-    business_id: str,
-    user_id: str,
-    decision_id: str,
-    correlation_id: str,
-    exp: ExperimentSpecV1,
-) -> str:
-    return _append_growth(event_store, tenant_id=tenant_id, business_id=business_id, user_id=user_id,
-                          decision_id=decision_id, correlation_id=correlation_id, event_type=GROWTH_EXPERIMENT_CREATED,
-                          subject=f"experiment:{exp.experiment_id}", timestamp_ms=now_ms(),
-                          experiment=asdict(exp))
 
 
 def list_hypotheses(event_store: Any, *, tenant_id: str, business_id: str, limit: int = 100) -> tuple[GrowthHypothesisV1, ...]:

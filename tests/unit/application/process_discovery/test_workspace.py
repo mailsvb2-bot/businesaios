@@ -143,6 +143,8 @@ def test_workspace_measure_is_fail_closed_until_server_verified_intervention_exi
     )
     measured = api.measure(tenant_id="t1", business_id="b1", blueprint_id=built["blueprint"]["blueprint_id"])
     assert measured == {
+        "tenant_id": "t1",
+        "business_id": "b1",
         "blueprint_id": built["blueprint"]["blueprint_id"],
         "status": "intervention_not_verified",
         "measurement": None,

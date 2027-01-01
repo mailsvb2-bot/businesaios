@@ -259,7 +259,7 @@ def validate_approved_participant_room(store, tenant, business, provider, payloa
     """Rebuild the participant's room or requested offer before every delayed send."""
     from application.business_autonomy.provider_messaging_binding import PRIVATE_EVENT_RECIPIENTS, line_text_message
     from application.business_flows.projection import flow_payloads
-    from application.organization.registry import active_businesses
+    from application.organization.projector import active_businesses
     from contracts.messaging_channels import private_event_recipient
     from crm.customer_registry import CustomerRegistry
 

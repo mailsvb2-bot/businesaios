@@ -21,7 +21,8 @@ from application.business_flows import sales as sl
 from application.business_flows import sales_ai as sa
 from application.business_flows import visual_creatives as vc
 from application.business_flows.cockpit import markup
-from application.organization.registry import OrganizationRegistry, active_businesses, business_organization
+from application.organization.projector import active_businesses
+from application.organization.registry import OrganizationRegistry, business_organization
 from reliability.idempotency_store import JsonlIdempotencyStore
 from runtime.handler_impl.domains.business_promotion_ops import PROMO_OPS as PROMO_OPS
 from runtime.handler_impl.domains.business_promotion_ops import _promotions as _promotions
@@ -203,7 +204,7 @@ def _creatives_text(arg):
             raise ValueError("формат: вариант:job:bps:лиды:записи:продажи")
         arms.append({k: (x if i < 2 else int(x)) for i, (k, x) in enumerate(zip(keys, v, strict=True))})
     r = yg.creative_allocation(arms, running=True, metric=metric)
-    rows = [f"🎯 Креативы ({metric}): {r['status']}"]
+    rows = [f"🎯 Креативы ({metric}): {r['status']} (данные владельца, не подтверждение рекламной площадки)"]
     if r.get("winner_variant_id"):
         rows.append(f"Лидер: {r['winner_variant_id']}")
     if r.get("evidence"):
@@ -237,16 +238,13 @@ def _retention(done, st, op, arg, now, *, tenant_id, event_store, business_id=No
     )
 
 
-def _slot_with_offering(bk, arg, now, *, tenant_id, event_store, tz, business_id=None):
+def _slot_with_offering(bk, arg, now, *, tenant_id, event_store, tz, facts, business_id=None):
     """/add_slot in the business timezone (business_timezone()); ``#N`` binds the slot to catalog offering N."""
 
     c = cg.replay(projection.flow_payloads(event_store, tenant_id=tenant_id, event_type="business_admin@v1", business_id=business_id))
     change = bk.parse_slot(arg, now_ms=now, tz=tz)
     title, offering_id = cg.resolve_slot_title(c, change["title"])
-    if offering_id:
-        change = {**change, "title": title, "offering_id": offering_id}
-        change["slot_id"] = bk.stable_id("slot", change["starts_at_ms"], title)
-    return change
+    return bk.bind_catalog_slot(change, title, offering_id, facts) if offering_id else change
 
 def _sales_inbound(done, body, env, *, tenant_id, event_store, effects):
     """Customer free text -> one lead_inbound fact (sales_intelligence); reply is the policy's text."""
@@ -363,25 +361,6 @@ def _event_channels(done, bk, op, arg, now, slots, facts, *, user_id, platform="
 PANEL_OPS = frozenset({"announce", "event_promo", "attention", "ad_channels", "ad_channel", "setup_channel", "journey"})
 
 
-def _owner_journey(bk, slots, *, tenant_id, event_store, business_id="", now):
-    from application.business_flows.retention import confirmed_return_customers
-
-    def rows(t):
-        return pm.scoped_rows(projection.flow_rows(event_store, tenant_id=tenant_id, event_type=t, business_id=business_id or None), tenant_id=tenant_id, business_id=business_id or None)
-
-    sales, series, booking = (rows(t) for t in ("sales_pipeline@v1", "event_series@v1", "bookings@v1"))
-    admin_rows = rows("business_admin@v1")
-    attribution = pm.attribution_by_outcome(admin_rows, booking, tenant_id=tenant_id, business_id=business_id or None)
-    return op_.journey_text(
-        attributed_payments={k: v["channel"] for k, v in attribution.items() if v["campaign_id"]},
-        leads=len(sl.replay([p for _, p in sales]).leads), slots=slots,
-        attendance=es.replay([p for _, p in series]).attendance,
-        payments=list(ad.replay([p for _, p in admin_rows]).payments.values()),
-        camps=pm.replay([p for _, p in booking]),
-        reactivated=len(confirmed_return_customers(sales, booking, series, now_ms=now)),
-    )
-
-
 def _panels(done, *a, **kw):
     """Owner read-only panels (owner_panels.py); never sends to customers, never spends."""
     try:
@@ -404,7 +383,7 @@ def _panel(done, bk, op, arg, now, slots, facts, *, tenant_id, event_store, busi
         due = bk.due_reminders(slots, now_ms=now, sent=bk.sent_reminders(facts))
         return done(op_.attention_text(*op_.attention(due, now_ms=now)), None)
     if op == "journey":
-        return done(_owner_journey(bk, slots, tenant_id=tenant_id, event_store=event_store, business_id=business_id, now=now).lstrip(), None)
+        return done(op_.journey_for_scope(slots, tenant_id=tenant_id, event_store=event_store, business_id=business_id, now=now).lstrip(), None)
     live = [s for s in bk.upcoming(slots, now_ms=now) if s.status != "closed"]
     n, _, rest = arg.partition(" ")
     if not (n.isdigit() and 0 < int(n) <= len(live)):
@@ -422,12 +401,7 @@ XP_OPS = frozenset(
 
 
 def private_booking_customer(event_store, body, tenant_id, user_id, channel, execution_business):
-    from crm.customer_registry import CustomerRegistry
-    account, business = body.get("provider_account_id"), body.get("business_id")
-    crm = CustomerRegistry.active_identity_owner(event_store, tenant_id=tenant_id, business_id=business, channel=channel, external_subject=user_id, provider_account_id=account) if account and business else None
-    customer_id = bk.booking_customer_key(user_id, channel, account or "", crm_customer=crm or "")
-    if not bk.private_booking_active(event_store, tenant_id, business, customer_id) or execution_business() not in ("", None, business):
-        raise ValueError("booking_private_identity_unverified")
+    customer_id = bk.resolve_private_booking_customer(event_store, tenant_id, body.get("business_id"), user_id, channel, body.get("provider_account_id"), execution_business)
     body.update(_booking_plain=True, _booking_customer_key=customer_id)
     return customer_id
 
@@ -447,33 +421,8 @@ def booking_choice(op, arg, open_slots, mine, *, ref, menu, done, tz):
     return (matches[0], None) if mode == "pick" else (None, done("Эта кнопка устарела.", markup=menu))
 
 
-def booking_page(rows, page: int, *, mine: bool, tz: str, ref, plain=False) -> tuple[str, dict]:
-    size = 2 if plain else 6
-    pages = max(1, (len(rows) + size - 1) // size)
-    if not 0 <= page < pages:
-        route = "mine" if mine else "list"
-        return "Эта страница устарела. Откройте актуальный список.", markup([
-            [("Открыть список", f"bk:{route}:0")], [("🏠 Кабинет", "bk:home")]])
-    start = page * size
-    window = rows[start:start+size]
-    verb = "cancel" if mine else "book"
-    title = "🗓 Мои записи" if mine else "📅 Свободные слоты (записаться: /book N)"
-    lines = [f"{i}. {bk.fmt(slot, tz)}" for i, slot in enumerate(window, start + 1)]
-    buttons = [[(f"{i}. {'Отменить' if mine else 'Записаться'} · {slot.title}"[:40],
-                  f"bk:{verb}:{ref(slot, operation=verb)}")] for i, slot in enumerate(window, start + 1)]
-    route = "mine" if mine else "list"
-    nav = [(label, f"bk:{route}:{target}") for label, target in (("⬅️ Назад", page-1), ("Далее ➡️", page+1)) if 0 <= target < pages]
-    cmd = "/my_bookings" if mine else "/slots"
-    fallback = " · ".join(f"{cmd} page:{target}" for target in (page-1, page+1) if 0 <= target < pages)
-    text = title + "\n\n" + ("\n".join(lines) or "Пока пусто.") + f"\nСтраница {page+1}/{pages}"
-    if fallback:
-        text += "\n" + fallback
-    return text, markup(buttons + ([nav] if nav else []) + [[("🏠 Кабинет", "bk:home")]])
-
-
-
 def _owner_web_transition(body,effects,env,store,now,*,domain,event_type,authority,change_builder,read_receipt):
-    from application.decisioning.authenticated_command import durable_experiment_owner
+    from application.organization.projector import durable_experiment_owner
     tenant,business,actor=body["tenant_id"],body.get("business_id"),body.get("actor_id")
     if not authority(env.decision.action,body) or not durable_experiment_owner(store,tenant,business,actor): return {"ok":False,"reason":domain+"_owner_required"}
     try:
@@ -545,7 +494,7 @@ def reconcile_native_reminders(body, effects, env, slots, facts, now, customer_i
     grouped = {}
     recovered = []
     for slot, minutes, _ in bk.due_reminders(slots, now_ms=now, sent=bk.sent_reminders(facts)):
-        job = bk.native_reminder_job(slot, minutes, tenant, business)
+        job = en.native_reminder_job(slot, minutes, tenant, business)
         if job is None or (customer_id is not None and slot.customer_id != customer_id):
             continue
         provider, job_id, context = job
@@ -555,7 +504,7 @@ def reconcile_native_reminders(body, effects, env, slots, facts, now, customer_i
         rows = history.find_for_queue_jobs(tenant_id=tenant, business_id=business, provider_key=provider, queue_job_ids=tuple(pending))
         for job_id, context in pending.items():
             row = rows.get(job_id, {})
-            ref = bk.accepted_reminder_receipt(row, tenant_id=tenant, business_id=business, provider=provider, job_id=job_id)
+            ref = en.accepted_reminder_receipt(row, tenant_id=tenant, business_id=business, provider=provider, job_id=job_id)
             if ref is None:
                 continue
             fact = {**context, "step": "reminder_sent", "tenant_id": tenant, "business_id": business,
@@ -588,7 +537,7 @@ def channel_booking_copies(effects, env, body, facts, slot, text, context, *, ki
     business_id = str(body.get("business_id") or tenant_id)
     scoped = bool(body.get("business_id") and projection.bookings_business_scope_required())
     results = []
-    for plat, account, subject in bk.linked_delivery_routes(facts, slot, scoped=scoped):
+    for plat, account, subject in en.linked_delivery_routes(facts, slot, scoped=scoped):
         if kind == "notice" and not account:  # no new notice to a legacy account without provider binding
             continue
         native = {"provider_key": f"{plat}_messaging", "business_id": business_id,
@@ -625,9 +574,9 @@ def _trials(op, arg, facts):
             pv = cw.preview(trial)
             rec = pv["recommendation"]
             tail = f"\nПрименить: /ad_trial_apply {ref} {pv['fingerprint']}" if rec["status"] == "ready" else ""
-            return f"🧪 {ref}: {rec['status']} {rec.get('winner_variant_id') or ''}".rstrip() + tail, None
+            return f"🧪 {ref}: {rec['status']} {rec.get('winner_variant_id') or ''}".rstrip() + " (по данным владельца; локальный план, без расходов)" + tail, None
         plan = cw.apply(trial, expected_revision=int(trial["revision"]), expected_fingerprint=fp.strip(), confirmed=True)
-        return f"✅ Победитель {plan['winner_variant_id']} применён (ревизия {plan['revision']}).", ct.applied(plan, trial, now_ms=now)
+        return f"✅ Победитель {plan['winner_variant_id']} применён к локальному плану (ревизия {plan['revision']}; рекламный бюджет не изменён).", ct.applied(plan, trial, now_ms=now)
     except (ValueError, PermissionError, cw.CreativeWinnerApplyError) as exc:
         return f"🧪 Не получилось: {exc}", None
 

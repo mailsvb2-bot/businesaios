@@ -7,8 +7,10 @@ must be supplied by a server-trusted authority; unknown means no access.
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from hashlib import sha256
 from typing import Any
+from urllib.parse import urlsplit
 
 from application.commerce.phase18_commercial_order import (
     _KIND,
@@ -20,8 +22,69 @@ from application.commerce.phase18_commercial_order import (
     commercial_invoice_snapshot,
     read_commercial_order,
 )
+from contracts.event_store import BUSINESS_FACT_EVENT_TYPE
 
 CANON_PHASE18_PAID_PROGRAM_ACCESS_PROJECTION = True
+_CHECKOUT_SOURCE = "phase18_commercial_checkout"
+_CHECKOUT_FACT = "commercial.checkout_created"
+
+
+@dataclass(frozen=True)
+class CommercialCheckout:
+    tenant_id: str
+    business_id: str
+    order_id: str
+    invoice_id: str
+    provider_name: str
+    external_reference: str
+    checkout_url: str
+    amount_minor: int
+    currency: str
+    status: str = "awaiting_payment"
+
+
+def read_saved_commercial_checkout(event_store, *, tenant_id: str, business_id: str, order_id: str) -> CommercialCheckout | None:
+    matches = []
+    for event in event_store.iter_events(
+        tenant_id=tenant_id, start_ms=0, event_type=BUSINESS_FACT_EVENT_TYPE,
+    ):
+        if event.get("source") != _CHECKOUT_SOURCE:
+            continue
+        fact = event.get("payload") or {}
+        if (fact.get("business_id") != business_id
+                or fact.get("entity_id") != order_id):
+            continue
+        if fact.get("fact_type") != _CHECKOUT_FACT or not isinstance(fact.get("payload"), dict):
+            raise RuntimeError("commercial_checkout_durable_fact_invalid")
+        row = dict(fact["payload"])
+        if (row.get("tenant_id") != tenant_id or row.get("business_id") != business_id
+                or row.get("order_id") != order_id):
+            raise RuntimeError("commercial_checkout_durable_scope_invalid")
+        try:
+            result = CommercialCheckout(**row)
+        except TypeError as exc:
+            raise RuntimeError("commercial_checkout_durable_payload_invalid") from exc
+        if (result.status != "awaiting_payment" or result.amount_minor <= 0
+                or not result.provider_name or not result.external_reference
+                or not _secure_url(result.checkout_url)):
+            raise RuntimeError("commercial_checkout_durable_payload_invalid")
+        matches.append(result)
+    if len(matches) > 1:
+        raise RuntimeError("commercial_checkout_duplicate_durable_fact")
+    return matches[0] if matches else None
+
+
+def _secure_url(url: object) -> bool:
+    if not isinstance(url, str) or len(url) > 4096:
+        return False
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return False
+    return (parsed.scheme == "https" and bool(parsed.hostname)
+            and parsed.username is None and parsed.password is None
+            and not parsed.fragment and not any(ord(c) < 32 for c in url))
+
 
 
 def _checkout_payment_proof(invoices, saved, *, tenant_id, business_id, order_id, invoice_id, amount_minor, currency, include_credited=True, require_live_merchant=False):
@@ -64,9 +127,10 @@ def customer_order_page(purchases, checkout, paid_access, *, tenant_id, business
 
 
 def commercial_payment_projection(*, invoices, checkouts, paid_access, order, invoice):
+    if invoice is None or invoice.status.value == "draft":
+        return False, False, False, "invoice_recovery_required", None
     if order.order_kind == OFFERING_ORDER_KIND:
-        reason = "invoice_recovery_required" if invoice is None or invoice.status.value == "draft" else "offering_payment_and_fulfilment_authority_unconfigured"
-        return False, False, False, reason, None
+        return False, False, False, "offering_payment_and_fulfilment_authority_unconfigured", None
     scope = dict(tenant_id=order.tenant_id, business_id=order.business_id, order_id=order.order_id)
     saved = checkouts._saved(**scope) if checkouts is not None else None
     proof = _checkout_payment_proof(invoices, saved, **scope, invoice_id=invoice.invoice_id,
@@ -88,7 +152,6 @@ def commercial_payment_projection(*, invoices, checkouts, paid_access, order, in
 
 def historical_cost_binding(orders, invoices, programs, event_store, **scope):
     """Durable classification anchor only, not current PSP-reversal authority."""
-    from application.commerce.phase18_commercial_checkout import read_saved_commercial_checkout
     order, link = read_commercial_order(orders, **scope)
     if order.order_kind != _KIND or order.lifecycle_status.value != "fulfilled":
         return None

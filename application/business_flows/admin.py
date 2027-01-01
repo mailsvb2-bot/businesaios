@@ -132,6 +132,15 @@ def replay(payloads: list[dict[str, Any]]) -> State:
     return st
 
 
+def operational_setting_views(facts, business_id):
+    """Current business settings and distinct legacy tenant values; never adopt unbound scoped controls."""
+    from application.business_flows.partners import PARTNER_BUDGET_KEY_PREFIX
+    from application.business_flows.sales_ai import SALES_AI_SETTINGS
+    def read(scope):
+        return {k: v for k, v in replay([p for p in facts if str(p.get("business_id") or "") == scope]).settings.items() if k not in SALES_AI_SETTINGS | {"sales_ai_consent_status"}}
+    legacy = {k: v for k, v in read("").items() if k != "offer_url" and not k.startswith(PARTNER_BUDGET_KEY_PREFIX)} if business_id else {}
+    return read(business_id or ""), legacy
+
 def set_setting(st: State, arg: str) -> dict[str, Any]:
     key, _, value = str(arg or "").partition("=")
     key, value = key.strip().casefold(), value.strip()

@@ -71,14 +71,17 @@ class _LocalASGIClient:
         return _LocalASGIResponse(starts[0]["status"], b"".join(message.get("body", b"") for message in bodies))
 
 
-def _clean_test_environment():
+def _clean_test_environment(data_dir):
     # Never inherit production DSNs, explicit store paths, provider tokens or config.
-    return {key: value for key, value in os.environ.items()
-            if key in {"PATH", "LANG", "LC_ALL", "SYSTEMROOT", "TMP", "TEMP", "TMPDIR", "LD_LIBRARY_PATH"}}
+    env = {key: value for key, value in os.environ.items()
+           if key in {"PATH", "LANG", "LC_ALL", "SYSTEMROOT", "TMP", "TEMP", "TMPDIR", "LD_LIBRARY_PATH"}}
+    # Parent and child runtime processes in one proof share this store, not another proof's checkout.
+    env["BUSINESAIOS_SAFETY_DATA_DIR"] = str(Path(data_dir).resolve() / "safety")
+    return env
 
 
 def test_authenticated_runtime_effect_journey(tmp_path):
-    env = {**_clean_test_environment(), "APP_ENV": "dev", "STORAGE_BACKEND": "sqlite", "DATA_DIR": str(tmp_path), "BUSINESAIOS_DATA_DIR": str(tmp_path),
+    env = {**_clean_test_environment(tmp_path), "APP_ENV": "dev", "STORAGE_BACKEND": "sqlite", "DATA_DIR": str(tmp_path), "BUSINESAIOS_DATA_DIR": str(tmp_path),
            "BUSINESAIOS_HOME": str(tmp_path / "home"), "RUNTIME_DIR": str(tmp_path / "runtime"), "TENANT_ID": "tenant-a", "ENV": "dev",
            "RUN_MODE": "demo", "BUSINESAIOS_KEY_PROVIDER_MASTER_KEY_PATH": str(tmp_path / "master.key"),
            "API_CONTROL_PLANE_API_KEY_PEPPER": "isolated-proof-pepper",
@@ -92,6 +95,8 @@ def test_authenticated_runtime_effect_journey(tmp_path):
 
 
 def _run_isolated():
+
+    from threading import get_ident
 
     from application.decisioning.authenticated_command import (
         AuthenticatedDecisionCommandBinding,
@@ -113,7 +118,9 @@ def _run_isolated():
         _, executor, _, execution_store, _, stack, _ = build_system(event_store=store)
         try:
             assert execution_store is store
+            owner_thread = get_ident()
             def world(context, payload):
+                assert get_ident() == owner_thread, "borrowed runtime must remain on its owning thread"
                 current = user_settings(store, tenant_id=context.tenant_id, user_id=context.actor_id)
                 return WorldStateV1(schema_version=1, user={"id": context.actor_id, "settings": current},
                                     session={"source": "authenticated_api"}, product={}, economy={},
@@ -129,6 +136,13 @@ def _run_isolated():
                 runtime_executor=executor, command_binding=binding,
                 command_authority=authorize_authenticated_self_setting)
             assert surface.dependency_container.canonical_business_event_store() is store
+            assert surface.dependency_container.worker_owned_action_dispatch is False
+            import pytest
+
+            signing_only = AuthenticatedDecisionCommandBinding(keyring=boot_phase_20_keyring("dev"))
+            with pytest.raises(RuntimeError, match="runtime_command_owner_shared_store_binding_required"):
+                build_system_boot_surface(shared_observability={"canonical_business_event_store":store},
+                    runtime_executor=executor,command_binding=signing_only,command_authority=authorize_authenticated_self_setting)
             async def journey():
                 async with _LocalASGIClient(surface.http_app) as client:
                     body = {"action_type": "set_user_setting@v1", "payload": {
@@ -137,7 +151,11 @@ def _run_isolated():
                         return {"x-api-key": key, "x-tenant-id": tenant, "x-action-id": action,
                                 "x-idempotency-key": action}
                     assert user_settings(store, tenant_id=tenant, user_id=actor) == {}
-                    first = await client.post("/actions/execute", json=body, headers=headers("self-setting"))
+                    first, concurrent_replay = await asyncio.gather(
+                        client.post("/actions/execute", json=body, headers=headers("self-setting")),
+                        client.post("/actions/execute", json=body, headers=headers("self-setting")),
+                    )
+                    assert concurrent_replay.json() == first.json()
                     assert first.status_code == 200 and first.json()["status"] == "verified", first.text
                     assert first.json()["details"]["effect_delivery"]["reconciliation"]["recovery_plan"]["recovery_action"] == "noop"
                     assert user_settings(store, tenant_id=tenant, user_id=actor) == {"timezone": "Europe/Moscow"}
@@ -154,6 +172,8 @@ def _run_isolated():
             asyncio.run(journey())
             archived = executor._archive.get("api-command:tenant-a:self-setting")
             assert archived.decision.action == "set_user_setting@v1"
+            assert executor._snapshot_store.get(archived.decision.snapshot_id) is not None
+            assert executor._runtime_infra.ledger.verify_chain()
             print("AUTHENTICATED_RUNTIME_JOURNEY_VERIFIED")
         finally:
             stack.close()
@@ -167,7 +187,7 @@ if __name__ == "__main__":
 
 
 def test_full_boot_two_tenant_runtime_effects(tmp_path):
-    env = {**_clean_test_environment(), "APP_ENV": "dev", "STORAGE_BACKEND": "sqlite", "DATA_DIR": str(tmp_path), "BUSINESAIOS_DATA_DIR": str(tmp_path),
+    env = {**_clean_test_environment(tmp_path), "APP_ENV": "dev", "STORAGE_BACKEND": "sqlite", "DATA_DIR": str(tmp_path), "BUSINESAIOS_DATA_DIR": str(tmp_path),
            "BUSINESAIOS_HOME": str(tmp_path / "home"), "RUNTIME_DIR": str(tmp_path / "runtime"), "TENANT_ID": "parent-tenant", "ENV": "dev",
            "RUN_MODE": "demo", "BUSINESAIOS_KEY_PROVIDER_MASTER_KEY_PATH": str(tmp_path / "master.key"),
            "API_CONTROL_PLANE_API_KEY_PEPPER": "isolated-proof-pepper",
@@ -201,6 +221,8 @@ def _run_full_boot():
     first_store = first_surface.dependency_container.canonical_business_event_store()
     store = surface.dependency_container.canonical_business_event_store()
     assert first_store is not store
+    assert first_surface.dependency_container.worker_owned_action_dispatch is True
+    assert surface.dependency_container.worker_owned_action_dispatch is True
     action_owner = first_surface.result.runtime.registry.get(RuntimeServiceName.ACTION_EXECUTOR)
     assert action_owner is surface.result.runtime.registry.get(RuntimeServiceName.ACTION_EXECUTOR)
     if os.environ.get("STORAGE_BACKEND") == "postgres":
@@ -309,7 +331,10 @@ def _run_full_boot():
                 finally:
                     server.should_exit = True
                     thread.join(10)
-            result = await client.post("/actions/execute", json=lesson_body, headers=lesson_headers)
+            if os.environ.get("BAI_TEST_REAL_PROGRAM_BROWSER") == "1":
+                result = await client.post("/actions/execute", json=lesson_body, headers=lesson_headers)
+            else:
+                result = await _concurrent_lesson_action_and_read(client, lesson_body, lesson_headers, progress_url)
             assert result.status_code == 200 and result.json()["status"] == "verified", result.text
             assert result.json()["details"]["verification"]["external_outcome_verified"] is False
             assert (await client.post("/actions/execute", json=lesson_body, headers=lesson_headers)).json() == result.json()
@@ -382,6 +407,46 @@ def _run_full_boot():
     print("FULL_BOOT_TENANT_RUNTIME_VERIFIED")
 
 
+
+async def _concurrent_lesson_action_and_read(client, body, headers, progress_url):
+    """The actual tenant worker is gated before execution, never replaced with an effect mock."""
+    from threading import Event, get_ident
+    from unittest.mock import patch
+
+    from bootstrap import authenticated_runtime_dispatch as dispatch
+
+    original_worker = dispatch.execute_authenticated_tenant_worker
+    caller_thread = get_ident()
+    entered, release = Event(), Event()
+    calls = []
+
+    def gated_worker(**kwargs):
+        assert get_ident() != caller_thread, "normal tenant dispatch must not block ASGI reads"
+        calls.append(kwargs["envelope"].decision.decision_id)
+        entered.set()
+        assert release.wait(10), "signed read did not complete while tenant worker was pending"
+        return original_worker(**kwargs)
+
+    with patch.object(dispatch, "execute_authenticated_tenant_worker", gated_worker):
+        first = asyncio.create_task(client.post("/actions/execute", json=body, headers=headers))
+        queued = None
+        try:
+            deadline = time.monotonic() + 5
+            while not entered.is_set() and time.monotonic() < deadline and not first.done():
+                await asyncio.sleep(.01)
+            assert entered.is_set(), "actual tenant dispatch never reached its worker"
+            queued = asyncio.create_task(client.post("/actions/execute", json=body, headers=headers))
+            pending_read = await asyncio.wait_for(client.get(progress_url, headers=headers), timeout=3)
+            assert pending_read.status_code == 200 and pending_read.json()["completions"] == []
+            assert not first.done() and not queued.done() and len(calls) == 1
+        finally:
+            release.set()
+        result, replay = await asyncio.gather(first, queued)
+        assert result.status_code == 200 and result.json()["status"] == "verified", result.text
+        assert replay.json() == result.json() and len(calls) == 1
+        print("SIGNED_OWNER_ACTION_READ_BOUNDARY_VERIFIED")
+    return result
+
 def test_full_boot_two_tenant_postgres_ci(tmp_path):
     """The existing Deep Release job provisions a disposable, uniquely named PG database."""
     import ipaddress
@@ -400,7 +465,7 @@ def test_full_boot_two_tenant_postgres_ci(tmp_path):
     # Do not accept ambient production database URLs; only the CI-created database above.
     from runtime.platform.postgres_migration_runner import apply_postgres_migrations
     apply_postgres_migrations(dsn)
-    env = {**_clean_test_environment(), "APP_ENV": "dev", "ENV": "dev", "RUN_MODE": "demo",
+    env = {**_clean_test_environment(tmp_path), "APP_ENV": "dev", "ENV": "dev", "RUN_MODE": "demo",
            "STORAGE_BACKEND": "postgres", "DATABASE_URL": dsn, "POSTGRES_DSN": dsn,
            "POSTGRES_RUNTIME_ENABLED": "1", "BUSINESAIOS_ENABLE_POSTGRES_EVENT_STORE": "1",
            "POSTGRES_EVENT_STORE_ENABLED": "1", "POSTGRES_APPLY_MIGRATIONS": "1", "RUN_MIGRATIONS_BEFORE_START": "1",

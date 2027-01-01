@@ -36,6 +36,7 @@ class StrictDuplicateEventStore:
         user_id: str | None = None,
         start_ms: int | None = None,
         end_ms: int | None = None,
+        after_append_seq: int | None = None,
     ) -> list[dict]:
         types = {
             str(item)
@@ -45,7 +46,9 @@ class StrictDuplicateEventStore:
         if event_type:
             types.add(str(event_type))
         rows = []
-        for event in self.events:
+        for append_seq, event in enumerate(self.events, 1):
+            if after_append_seq is not None and append_seq <= max(0, after_append_seq):
+                continue
             if str(event.get("tenant_id") or "") != str(tenant_id):
                 continue
             if types and str(event.get("event_type") or "") not in types:
@@ -57,7 +60,9 @@ class StrictDuplicateEventStore:
                 continue
             if end_ms is not None and timestamp_ms >= int(end_ms):
                 continue
-            rows.append(dict(event))
+            rows.append(dict(event) if after_append_seq is None else {**event, "append_seq": append_seq})
+        if after_append_seq is not None:
+            return rows
         return sorted(rows, key=lambda item: (int(item.get("timestamp_ms") or 0), str(item.get("event_id") or "")))
 
     def iter_events(
@@ -70,6 +75,7 @@ class StrictDuplicateEventStore:
         event_types: Iterable[str] | None = None,
         user_id: str | None = None,
         limit: int | None = None,
+        after_append_seq: int | None = None,
     ):
         rows = self._matching(
             tenant_id=tenant_id,
@@ -78,6 +84,7 @@ class StrictDuplicateEventStore:
             user_id=user_id,
             start_ms=start_ms,
             end_ms=end_ms,
+            after_append_seq=after_append_seq,
         )
         return iter(rows[: int(limit)] if limit is not None else rows)
 
@@ -266,3 +273,50 @@ def test_growth_manifest_preserves_tuple_contracts_across_json_storage(monkeypat
     assert isinstance(second_plan.signals.notes, tuple)
     assert second_plan.goal.constraints == ("max_spend", "no_auto_apply")
     assert second_plan.signals.top_channels == ("seo", "partners")
+
+
+def test_growth_funnel_unavailable_on_projection_error_without_legacy_fallback() -> None:
+    from config.strategic_growth_policy import DEFAULT_GROWTH_SIGNALS_POLICY
+    from core.growth.strategy.signals import _sales_funnel
+
+    class BrokenProjectionStore(StrictDuplicateEventStore):
+        def iter_events(self, **kwargs):
+            if kwargs.get("after_append_seq") is not None:
+                raise RuntimeError("projection storage unavailable")
+            pytest.fail("unavailable canonical projection must not fall back to telemetry")
+
+    result = _sales_funnel(
+        BrokenProjectionStore(), tenant_id="business-a", business_id="business-a",
+        now_ms=1_000_000, policy=DEFAULT_GROWTH_SIGNALS_POLICY,
+    )
+    assert result["basis"] == "unavailable"
+    assert result["total"]["discovered"] == 0
+    assert result["total"]["win_percent"] is None
+
+
+def test_strict_fixture_preserves_append_order_and_scope() -> None:
+    store = StrictDuplicateEventStore()
+    for event_id, tenant, ts in (("z", "a", 100), ("foreign", "b", 50), ("a", "a", 10)):
+        store.append_event({"event_id": event_id, "tenant_id": tenant, "event_type": "sales_pipeline@v1", "timestamp_ms": ts})
+    actual = list(store.iter_events(tenant_id="a", event_type="sales_pipeline@v1", after_append_seq=0))
+    assert [(ev["event_id"], ev["append_seq"]) for ev in actual] == [("z", 1), ("a", 3)]
+    assert [ev["event_id"] for ev in store.iter_events(tenant_id="a", after_append_seq=1)] == ["a"]
+
+
+def test_growth_latest_events_error_uses_scoped_fallback() -> None:
+    from config.strategic_growth_policy import DEFAULT_GROWTH_SIGNALS_POLICY
+    from core.growth.strategy.signals import _latest_any_events
+
+    first = DEFAULT_GROWTH_SIGNALS_POLICY.common_event_types[0]
+
+    class UnavailableUnfilteredStore(StrictDuplicateEventStore):
+        def latest_events(self, **kwargs):
+            if kwargs.get("event_types") is None:
+                raise RuntimeError("unfiltered query unavailable")
+            assert kwargs["tenant_id"] == "business-a"
+            return super().latest_events(**kwargs)
+
+    store = UnavailableUnfilteredStore()
+    for tenant in ("business-a", "other"):
+        store.append_event({"event_id": tenant, "tenant_id": tenant, "event_type": first, "timestamp_ms": 100})
+    assert [row["event_id"] for row in _latest_any_events(store, tenant_id="business-a", limit=20)] == ["business-a"]

@@ -11,6 +11,7 @@ class BusinessMemoryGetRequest(BaseModel):
 class BusinessMemorySummaryRequest(BaseModel):
     tenant_id: str = Field(min_length=1)
     business_id: str = Field(min_length=1)
+    recent_runs_limit: int | None = Field(default=None, ge=1, le=100)
 
 
 class BusinessMemoryRecentRunsRequest(BaseModel):
@@ -36,6 +37,7 @@ class BusinessMemorySummaryResponse(BaseModel):
     recurring_wins: list[str] = Field(default_factory=list)
     anti_patterns: list[str] = Field(default_factory=list)
     trends: dict = Field(default_factory=dict)
+    recent_runs: list[dict] | None = None
 
 
 class BusinessMemoryRecentRunsResponse(BaseModel):
