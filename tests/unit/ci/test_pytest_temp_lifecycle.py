@@ -14,18 +14,28 @@ ROOT = Path(__file__).resolve().parents[3]
 _CHILD = """
 import json
 import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 from hypothesis import settings
 
 data = Path(os.environ["DATA_DIR"])
 hypothesis_db = Path(settings.default.database.path)
 assert data.is_dir() and hypothesis_db.is_dir()
+wrapper = Path(shutil.which("python")).parent
+assert wrapper.name.startswith("bai-pytest-bin-")
+assert Path(subprocess.check_output(["python", "-c", "import sys; print(sys.executable)"], text=True).strip()).resolve() == Path(sys.executable).resolve()
 Path(os.environ["BAI_TEMP_PROOF"]).write_text(json.dumps({
-    "data": str(data), "hypothesis": str(hypothesis_db)
+    "data": str(data), "hypothesis": str(hypothesis_db), "wrapper": str(wrapper)
 }))
 if os.environ["BAI_TEMP_MODE"] == "collection_error":
     raise RuntimeError("intentional collection failure for temp-owner proof")
-def test_child():
+def test_child(tmp_path):
+    proof = Path(os.environ["BAI_TEMP_PROOF"])
+    payload = json.loads(proof.read_text())
+    payload["pytest"] = str(tmp_path)
+    proof.write_text(json.dumps(payload))
     assert os.environ["BAI_TEMP_MODE"] != "failed"
 """
 
@@ -72,6 +82,8 @@ def test_process_owned_temp_paths_removed_after_pytest(tmp_path, mode, expected_
         assert not Path(observed[name]).exists(), "process-owned directory leaked"
     assert not list(shared.glob("bai-test-data-*"))
     assert not list(shared.glob("bai-hypothesis-*"))
+    assert Path(observed["wrapper"]).parent == tmp_path / "wrappers"
+    assert not Path(observed["wrapper"]).exists()
 
 
 def test_caller_supplied_data_is_never_allocated_or_removed(tmp_path):
@@ -95,7 +107,7 @@ def test_parallel_runner_temp_ownership_is_unique(tmp_path):
     shared, runner = tmp_path / "tmp", tmp_path / "runner-temp"
     shared.mkdir()
     runner.mkdir()
-    actors = [_child(tmp_path / name, mode="collect", shared_tmp=shared, runner_temp=runner)
+    actors = [_child(tmp_path / name, mode="success", shared_tmp=shared, runner_temp=runner)
               for name in ("first", "second")]
     jobs = [subprocess.Popen(args, cwd=cwd, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             for args, cwd, env, _ in actors]
@@ -110,12 +122,58 @@ def test_parallel_runner_temp_ownership_is_unique(tmp_path):
             if proc.poll() is None:
                 proc.kill()
                 proc.communicate()
-    observed = [Path(row[name]) for row in results for name in ("data", "hypothesis")]
-    assert len(set(observed)) == 4
+    observed = [Path(row[name]) for row in results for name in ("data", "hypothesis", "wrapper")]
+    assert len(set(observed)) == 6
     assert all(path.parent == runner and not path.exists() for path in observed)
+    pytest_paths = [Path(row["pytest"]) for row in results]
+    assert len(set(pytest_paths)) == 2
+    assert all(path.is_relative_to(runner) and not path.exists() for path in pytest_paths)
+    assert not list(runner.glob("bai-pytest-run-*"))
     for directory in (runner, shared):
         assert not list(directory.glob("bai-test-data-*"))
         assert not list(directory.glob("bai-hypothesis-*"))
+        assert not list(directory.glob("bai-pytest-bin-*"))
+
+
+def test_local_parallel_wrappers_share_only_caller_parent(tmp_path):
+    pytest.importorskip("hypothesis")
+    shared, parent = tmp_path / "tmp", tmp_path / "caller-wrappers"
+    shared.mkdir()
+    parent.mkdir()
+    sentinel = parent / "python"
+    sentinel.write_text("caller-owned wrapper", encoding="utf-8")
+    actors = [_child(tmp_path / name, mode="success", shared_tmp=shared) for name in ("first", "second")]
+    for _, _, env, _ in actors:
+        env["BUSINESAIOS_PYTEST_BIN_DIR"] = str(parent)
+    jobs = [subprocess.Popen(args, cwd=cwd, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            for args, cwd, env, _ in actors]
+    try:
+        paths = []
+        for proc, (_, _, _, marker) in zip(jobs, actors, strict=True):
+            stdout, stderr = proc.communicate(timeout=60)
+            assert proc.returncode == 0, stdout + stderr
+            paths.append(Path(json.loads(marker.read_text(encoding="utf-8"))["wrapper"]))
+    finally:
+        for proc in jobs:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+    assert len(set(paths)) == 2
+    assert all(path.parent == parent and not path.exists() for path in paths)
+    assert sentinel.read_text(encoding="utf-8") == "caller-owned wrapper"
+    assert list(parent.iterdir()) == [sentinel]
+
+
+def test_local_default_wrapper_root_is_process_owned(tmp_path):
+    pytest.importorskip("hypothesis")
+    shared = tmp_path / "tmp"
+    shared.mkdir()
+    args, cwd, env, marker = _child(tmp_path, mode="success", shared_tmp=shared)
+    env.pop("BUSINESAIOS_PYTEST_BIN_DIR")
+    result = subprocess.run(args, cwd=cwd, env=env, text=True, capture_output=True, timeout=60)
+    observed = _read_finished(result, marker, 0)
+    assert Path(observed["wrapper"]).parent == shared
+    assert not list(shared.glob("bai-pytest-bin-*"))
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX fork ownership")
@@ -147,3 +205,37 @@ Path(os.environ["BAI_TEMP_PROOF"]).write_text(json.dumps({
     result = subprocess.run([sys.executable, "-c", script], cwd=cwd, env=env, text=True, capture_output=True, timeout=60)
     observed = _read_finished(result, marker, 0)
     assert all(not Path(observed[key]).exists() for key in ("data", "hypothesis"))
+
+@pytest.mark.parametrize(("mode","expected_exit"), [("success",0),("failed",1)])
+def test_runner_pytest_standard_tmp_path_is_process_owned(tmp_path, mode, expected_exit):
+    pytest.importorskip("hypothesis")
+    shared, runner = tmp_path / "tmp", tmp_path / "runner"
+    shared.mkdir()
+    runner.mkdir()
+    unrelated = runner / "caller"
+    unrelated.mkdir()
+    marker_path = unrelated / "keep"
+    marker_path.write_text("unchanged")
+    args, cwd, env, marker = _child(tmp_path, mode=mode, shared_tmp=shared, runner_temp=runner)
+    result = subprocess.run(args,cwd=cwd,env=env,text=True,capture_output=True,timeout=60)
+    observed = _read_finished(result,marker,expected_exit)
+    scratch = Path(observed["pytest"])
+    assert scratch.is_relative_to(runner)
+    assert scratch.parts[len(runner.parts)].startswith("bai-pytest-run-")
+    assert not list(runner.glob("bai-pytest-run-*"))
+    assert not list(shared.glob("pytest-of-*"))
+    assert marker_path.read_text() == "unchanged"
+
+
+def test_runner_explicit_basetemp_remains_caller_owned(tmp_path):
+    pytest.importorskip("hypothesis")
+    shared, runner = tmp_path / "tmp", tmp_path / "runner"
+    shared.mkdir()
+    runner.mkdir()
+    args, cwd, env, marker = _child(tmp_path,mode="success",shared_tmp=shared,runner_temp=runner)
+    explicit = tmp_path / "explicit"
+    result = subprocess.run([*args,"--basetemp",str(explicit)],cwd=cwd,env=env,text=True,capture_output=True,timeout=60)
+    observed = _read_finished(result,marker,0)
+    assert Path(observed["pytest"]).is_relative_to(explicit)
+    assert explicit.is_dir()
+    assert not list(runner.glob("bai-pytest-run-*"))
