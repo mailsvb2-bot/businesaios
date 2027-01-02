@@ -32,6 +32,8 @@ def run(argv: Sequence[str]) -> int:
     import pytest
     from coverage import Coverage
 
+    from scripts.ci.subprocess_io import cleanup_owned_pytest_scratch
+
     # Server validation creates its virtualenv inside the detached worktree.
     # ``source=['.']`` would otherwise classify that environment as repository
     # source and trace every installed dependency, turning a small headless smoke
@@ -57,6 +59,8 @@ def run(argv: Sequence[str]) -> int:
         except BaseException:  # pragma: no cover - defensive CI boundary
             traceback.print_exc()
             exit_code = 1
+        if not cleanup_owned_pytest_scratch():
+            exit_code = exit_code or 1
     return exit_code
 
 

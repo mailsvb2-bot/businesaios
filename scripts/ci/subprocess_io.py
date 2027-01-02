@@ -223,6 +223,25 @@ def _pytest_args_with_required_plugins(args: Sequence[str]) -> list[str]:
     return [*output[:insertion_index], *plugin_args, *output[insertion_index:]]
 
 
+_owned_pytest_cleanups: list[Callable[[], None]] = []
+
+
+def register_owned_pytest_scratch(cleanup: Callable[[], None]) -> None:
+    _owned_pytest_cleanups.append(cleanup)
+
+
+def cleanup_owned_pytest_scratch() -> bool:
+    # Only conftest-owned resources; never run arbitrary interpreter exit hooks.
+    for cleanup in reversed(_owned_pytest_cleanups.copy()):
+        try:
+            cleanup()
+        except OSError as exc:
+            print(f"pytest scratch cleanup failed: {exc}", file=sys.stderr, flush=True)
+        else:
+            _owned_pytest_cleanups.remove(cleanup)
+    return not _owned_pytest_cleanups
+
+
 def run_pytest(args: Sequence[str], *, timeout: float | None = None) -> CommandOutcome:
     # pytest lives in site-packages; -S hides it. Keep user-site/plugin autoload
     # disabled, but explicitly load project-required plugin entrypoints. This
@@ -233,10 +252,10 @@ def run_pytest(args: Sequence[str], *, timeout: float | None = None) -> CommandO
     if len(args_with_plugins) >= 2 and args_with_plugins[0] == "-m" and args_with_plugins[1] == "pytest":
         wrapper = (
             "import os, sys; "
-            "import pytest; "
-            "code = pytest.main(sys.argv[1:]); "
+            "import pytest; from scripts.ci.subprocess_io import cleanup_owned_pytest_scratch; "
+            "code = int(pytest.main(sys.argv[1:])); clean = cleanup_owned_pytest_scratch(); "
             "sys.stdout.flush(); sys.stderr.flush(); "
-            "os._exit(int(code))"
+            "os._exit(code or int(not clean))"
         )
         command = [sys.executable, "-c", wrapper, *args_with_plugins[2:]]
     else:

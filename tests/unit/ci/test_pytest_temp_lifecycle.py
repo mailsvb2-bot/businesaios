@@ -36,6 +36,10 @@ def test_child(tmp_path):
     payload = json.loads(proof.read_text())
     payload["pytest"] = str(tmp_path)
     proof.write_text(json.dumps(payload))
+    if os.environ["BAI_TEMP_MODE"] == "replaced":
+        data.rename(data.with_name(data.name + "-original"))
+        data.mkdir()
+        (data / "caller-owned").write_text("replacement")
     assert os.environ["BAI_TEMP_MODE"] != "failed"
 """
 
@@ -239,3 +243,65 @@ def test_runner_explicit_basetemp_remains_caller_owned(tmp_path):
     assert Path(observed["pytest"]).is_relative_to(explicit)
     assert explicit.is_dir()
     assert not list(runner.glob("bai-pytest-run-*"))
+
+
+def _run_hard_exit(args, cwd, env, monkeypatch, launcher):
+    if launcher == "ci":
+        from scripts.ci import subprocess_io
+
+        # Observe the real command constructed by run_pytest, changing only
+        # the working directory/environment to the isolated fixture project.
+        def isolated_command(command, *, timeout=None):
+            return subprocess.run(command, cwd=cwd, env=env, text=True, capture_output=True, timeout=timeout)
+
+        monkeypatch.setattr(subprocess_io, "run_command", isolated_command)
+        return subprocess_io.run_pytest(args[1:], timeout=60)
+    else:
+        pytest.importorskip("coverage")
+        result = subprocess.run([sys.executable, "-m", "scripts.ci.coverage_pytest_runner", *args[3:]], cwd=cwd, env=env, text=True, capture_output=True, timeout=60)
+        assert any(p.stat().st_size > 0 for p in cwd.glob(".coverage.*")), "coverage must be saved before hard exit"
+        return result
+
+
+@pytest.mark.parametrize("launcher", ["ci", "coverage"])
+@pytest.mark.parametrize(("mode", "expected_exit"), [("success", 0), ("failed", 1), ("collection_error", 2), ("replaced", 1)])
+def test_hard_exit_runners_release_process_owned_scratch(tmp_path, monkeypatch, launcher, mode, expected_exit):
+    pytest.importorskip("hypothesis")
+    shared, runner = tmp_path / "tmp", tmp_path / "runner"
+    shared.mkdir()
+    runner.mkdir()
+    sentinel = runner / "caller-owned"
+    sentinel.mkdir()
+    (sentinel / "keep").write_text("unchanged", encoding="utf-8")
+    args, cwd, env, marker = _child(tmp_path, mode=mode, shared_tmp=shared, runner_temp=runner)
+    result = _run_hard_exit(args, cwd, env, monkeypatch, launcher)
+    observed = _read_finished(result, marker, expected_exit)
+    for key in ("data", "hypothesis", "wrapper", "pytest"):
+        if key in observed and not (key == "data" and mode == "replaced"):
+            assert not Path(observed[key]).exists(), f"{launcher} leaked {key}"
+    if mode == "replaced":
+        changed = Path(observed["data"])
+        assert (changed / "caller-owned").read_text(encoding="utf-8") == "replacement"
+        assert "scratch identity changed" in result.stderr
+        assert sorted(p.name for p in runner.iterdir()) == sorted(["caller-owned", changed.name, changed.name + "-original"])
+    else:
+        assert sorted(p.name for p in runner.iterdir()) == ["caller-owned"]
+    assert (sentinel / "keep").read_text(encoding="utf-8") == "unchanged"
+
+
+@pytest.mark.parametrize("launcher", ["ci", "coverage"])
+def test_hard_exit_preserves_caller_data_and_basetemp(tmp_path, monkeypatch, launcher):
+    pytest.importorskip("hypothesis")
+    shared, runner, external_data = (tmp_path / name for name in ("tmp", "runner", "external-data"))
+    for path in (shared, runner, external_data):
+        path.mkdir()
+    (external_data / "keep").write_text("caller-owned", encoding="utf-8")
+    explicit = tmp_path / "explicit-basetemp"
+    args, cwd, env, marker = _child(tmp_path, mode="success", shared_tmp=shared, runner_temp=runner, external_data=external_data)
+    result = _run_hard_exit([*args, "--basetemp", str(explicit)], cwd, env, monkeypatch, launcher)
+    observed = _read_finished(result, marker, 0)
+    assert Path(observed["data"]) == external_data
+    assert (external_data / "keep").read_text(encoding="utf-8") == "caller-owned"
+    assert Path(observed["pytest"]).is_relative_to(explicit)
+    assert explicit.is_dir()
+    assert not list(runner.iterdir())
