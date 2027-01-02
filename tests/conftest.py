@@ -3,9 +3,11 @@ from __future__ import annotations
 import atexit
 import os
 import shutil
+import stat
 import sys
 import tempfile
 import textwrap
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -33,23 +35,48 @@ os.environ["BUSINESAIOS_TEST_RUN"] = "1"
 os.environ["BUSINESAIOS_TESTS_CONFTEST_LOADED"] = "1"
 os.environ["BUSINESAIOS_ALLOW_TEST_SQLITE_FALLBACK"] = "1"
 
-def _remove_owned_temp_dir(directory: str, owner_pid: int) -> None:
+def _remove_owned_temp_dir(directory: str, owner_pid: int, identity: tuple[int, int]) -> None:
     # A forked child can inherit callbacks but must never remove its parent's
     # test data. Remove only the directory this process actually created.
     if os.getpid() == owner_pid:
         try:
+            info = Path(directory).lstat()
+            if not stat.S_ISDIR(info.st_mode) or (info.st_dev, info.st_ino) != identity:
+                raise OSError(f"owned pytest scratch identity changed: {directory}")
             shutil.rmtree(directory)
         except FileNotFoundError:
             pass
 
 
-def _owned_temp_dir(prefix: str) -> str:
+def _owned_temp_dir(prefix: str, *, parent: Path | None = None) -> str:
     # On a hosted/self-hosted Actions runner, job-owned temp storage also
     # allows the job lifecycle to clean up after abrupt process termination.
     runner_temp = os.environ.get("RUNNER_TEMP") if os.environ.get("GITHUB_ACTIONS") == "true" else None
-    directory = tempfile.mkdtemp(prefix=prefix, dir=runner_temp if runner_temp and Path(runner_temp).is_dir() else None)
-    atexit.register(_remove_owned_temp_dir, directory, os.getpid())
+    from scripts.ci.pytest_scratch import record_worker_path, worker_root
+    from scripts.ci.subprocess_io import register_owned_pytest_scratch
+
+    managed = worker_root()
+    directory = tempfile.mkdtemp(prefix=prefix, dir=managed or parent or (runner_temp if runner_temp and Path(runner_temp).is_dir() else None))
+    info = Path(directory).lstat()
+    if managed is not None:
+        record_worker_path(Path(directory), (info.st_dev, info.st_ino))
+        return directory  # Parent cleans only after worker handles are released.
+    cleanup = partial(_remove_owned_temp_dir, directory, os.getpid(), (info.st_dev, info.st_ino))
+    atexit.register(cleanup)
+    register_owned_pytest_scratch(cleanup)
     return directory
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_configure(config: pytest.Config) -> None:
+    """Own default CI tmp_path scratch; never adopt caller-supplied basetemp."""
+    if (os.environ.get("GITHUB_ACTIONS") != "true" or
+            config.option.basetemp or config.option.collectonly):
+        return
+    root = Path(_owned_temp_dir("bai-pytest-run-"))
+    # pytest owns the child: it may create/reset it without taking ownership of
+    # the caller's RUNNER_TEMP or any concurrently running process.
+    config.option.basetemp = str(root / "pytest")
 
 
 # Keep the process-owned directory through plugin teardown and child processes.
@@ -103,38 +130,14 @@ def _isolate_process_global_safety_runtime(monkeypatch):
         build_safety_control_runtime.cache_clear()
 
 
-def _safe_path_part(value: str) -> str:
-    clean = "".join(
-        ch if ch.isalnum() or ch in {"-", "_", "."} else "-"
-        for ch in value.strip()
-    )
-    return clean or "unknown"
-
-
-def _github_actions_path_suffix() -> str:
-    parts = (
-        os.environ.get("GITHUB_RUN_ID", "run"),
-        os.environ.get("GITHUB_RUN_ATTEMPT", "attempt"),
-        os.environ.get("GITHUB_JOB", "job"),
-        str(os.getpid()),
-    )
-    return "-".join(_safe_path_part(part) for part in parts)
-
-
 def _pytest_bin_dir() -> Path:
     explicit = os.getenv("BUSINESAIOS_PYTEST_BIN_DIR")
-    if os.environ.get("GITHUB_ACTIONS") == "true":
-        base = Path(
-            explicit
-            or os.environ.get("RUNNER_TEMP")
-            or tempfile.gettempdir()
-        )
-        return base / _github_actions_path_suffix()
-
-    if explicit:
-        return Path(explicit)
-
-    return Path(tempfile.gettempdir()) / "businesaios_pytest_bin"
+    parent = Path(explicit) if explicit else None
+    if parent is not None:
+        parent.mkdir(parents=True, exist_ok=True)
+    # Always allocate only this process's wrappers, even for local concurrent
+    # pytest runs. Treat any explicitly supplied directory as caller-owned parent.
+    return Path(_owned_temp_dir("bai-pytest-bin-", parent=parent))
 
 
 def _install_hermetic_python_wrappers() -> None:

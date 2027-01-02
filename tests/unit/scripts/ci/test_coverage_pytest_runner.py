@@ -13,7 +13,9 @@ from scripts.ci.step_code_coverage import (
 )
 
 
-def test_coverage_runner_saves_parallel_data_before_return(monkeypatch) -> None:
+def test_coverage_runner_saves_parallel_data_before_return(monkeypatch, tmp_path) -> None:
+    outer_scratch = tmp_path / "outer-pytest-owned"
+    outer_scratch.write_text("keep", encoding="utf-8")
     events: list[object] = []
 
     class _FakeCoverage:
@@ -58,6 +60,7 @@ def test_coverage_runner_saves_parallel_data_before_return(monkeypatch) -> None:
     monkeypatch.delenv("PYTHONNOUSERSITE", raising=False)
 
     assert run(["-q", "tests/example.py"]) == 0
+    assert outer_scratch.read_text(encoding="utf-8") == "keep"
     assert events == [
         (
             "init",

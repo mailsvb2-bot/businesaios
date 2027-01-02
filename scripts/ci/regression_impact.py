@@ -81,7 +81,10 @@ GENERATED_ARTIFACT_PARTS: tuple[str, ...] = (
 
 
 def normalize_path(path: str) -> str:
-    return str(path).replace("\\", "/").lstrip("./")
+    normalized = str(path).replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    return normalized.lstrip("/")
 
 
 def blocked_artifact_paths(paths: tuple[str, ...]) -> tuple[str, ...]:
@@ -128,14 +131,24 @@ def _changed_files_from_env() -> tuple[str, ...]:
     return tuple(normalize_path(value) for value in values if value)
 
 
-def _changed_files_from_git() -> tuple[str, ...]:
-    root = repo_root()
+def _diff_base() -> str:
     base_ref = os.environ.get("GITHUB_BASE_REF") or os.environ.get("BAIOS_BASE_REF") or "origin/main"
-    candidate_commands = (
-        ["git", "diff", "--name-only", f"{base_ref}...HEAD"],
-        ["git", "diff", "--name-only", "HEAD~1..HEAD"],
+    if base_ref and not base_ref.startswith("origin/") and "/" not in base_ref:
+        return f"origin/{base_ref}"
+    return base_ref
+
+
+def _paths_from_git(*, diff_filter: str | None = None) -> tuple[str, ...]:
+    root = repo_root()
+    name_only = ["--name-only"] if diff_filter is None else ["--name-only", f"--diff-filter={diff_filter}"]
+    commands = (
+        ["git", "diff", *name_only, f"{_diff_base()}...HEAD"],
+        ["git", "diff", *name_only, f"{_diff_base()}..HEAD"],
+        ["git", "diff", *name_only, "HEAD^1..HEAD"],
+        ["git", "diff", *name_only, "HEAD~1..HEAD"],
+        ["git", "diff-tree", "--root", "--no-commit-id", "--name-only", "-r", "-m", *([] if diff_filter is None else [f"--diff-filter={diff_filter}"]), "HEAD"],
     )
-    for command in candidate_commands:
+    for command in commands:
         outcome = run_command(command, cwd=root, timeout=20, echo_output=False)
         if outcome.returncode == 0:
             paths = tuple(normalize_path(line) for line in outcome.stdout.splitlines() if line.strip())
@@ -144,8 +157,18 @@ def _changed_files_from_git() -> tuple[str, ...]:
     return ()
 
 
+def _changed_files_from_git() -> tuple[str, ...]:
+    return _paths_from_git()
+
+
 def changed_files() -> tuple[str, ...]:
     return _changed_files_from_env() or _changed_files_from_git()
+
+
+def deleted_changed_files() -> tuple[str, ...]:
+    if _changed_files_from_env():
+        return ()
+    return _paths_from_git(diff_filter="D")
 
 
 __all__ = [
@@ -155,6 +178,7 @@ __all__ = [
     "ImpactRule",
     "blocked_artifact_paths",
     "changed_files",
+    "deleted_changed_files",
     "impacted_rules",
     "missing_fast_steps_for_paths",
     "normalize_path",

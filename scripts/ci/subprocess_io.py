@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NoReturn
 
 from scripts.ci.paths import repo_root
 
@@ -223,6 +224,48 @@ def _pytest_args_with_required_plugins(args: Sequence[str]) -> list[str]:
     return [*output[:insertion_index], *plugin_args, *output[insertion_index:]]
 
 
+_owned_pytest_cleanups: list[Callable[[], None]] = []
+
+
+def register_owned_pytest_scratch(cleanup: Callable[[], None]) -> None:
+    _owned_pytest_cleanups.append(cleanup)
+
+
+def exit_pytest_process(code: int) -> NoReturn:
+    # This boundary never returns to an enclosing pytest process. Only these
+    # explicitly owned resources run; unrelated interpreter exit hooks do not.
+    for cleanup in reversed(_owned_pytest_cleanups):
+        try:
+            cleanup()
+        except OSError as exc:
+            print(f"pytest scratch cleanup failed: {exc}", file=sys.stderr, flush=True)
+            code = code or 1
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
+
+
+def run_managed_pytest_command(command: Sequence[str], *, timeout: float | None = None, env: Mapping[str, str] | None = None) -> CommandOutcome:
+    from scripts.ci.pytest_scratch import PID_ENV, ROOT_ENV, cleanup_parent_root, create_parent_root
+
+    root, identity = create_parent_root()
+    try:
+        outcome = run_command(command, timeout=timeout, env={**(env or {}), ROOT_ENV: str(root), PID_ENV: ""})
+    except BaseException:
+        try:
+            cleanup_parent_root(root, identity)
+        except OSError as cleanup_error:
+            print(f"pytest scratch cleanup failed: {cleanup_error}", file=sys.stderr, flush=True)
+        raise
+    try:
+        cleanup_parent_root(root, identity)
+    except OSError as exc:
+        message = f"pytest scratch cleanup failed: {exc}"
+        print(message, file=sys.stderr, flush=True)
+        return CommandOutcome(outcome.returncode or 1, outcome.stdout, outcome.stderr + "\n" + message)
+    return outcome
+
+
 def run_pytest(args: Sequence[str], *, timeout: float | None = None) -> CommandOutcome:
     # pytest lives in site-packages; -S hides it. Keep user-site/plugin autoload
     # disabled, but explicitly load project-required plugin entrypoints. This
@@ -232,16 +275,14 @@ def run_pytest(args: Sequence[str], *, timeout: float | None = None) -> CommandO
     command: list[str]
     if len(args_with_plugins) >= 2 and args_with_plugins[0] == "-m" and args_with_plugins[1] == "pytest":
         wrapper = (
-            "import os, sys; "
-            "import pytest; "
-            "code = pytest.main(sys.argv[1:]); "
-            "sys.stdout.flush(); sys.stderr.flush(); "
-            "os._exit(int(code))"
+            "import sys; from scripts.ci.pytest_scratch import begin_worker; begin_worker(); "
+            "import pytest; from scripts.ci.subprocess_io import exit_pytest_process; "
+            "exit_pytest_process(int(pytest.main(sys.argv[1:])))"
         )
         command = [sys.executable, "-c", wrapper, *args_with_plugins[2:]]
     else:
         command = [sys.executable, *args_with_plugins]
-    return run_command(command, timeout=timeout)
+    return run_managed_pytest_command(command, timeout=timeout)
 
 
 __all__ = [

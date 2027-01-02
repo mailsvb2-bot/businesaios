@@ -5,7 +5,7 @@ import sys
 from dataclasses import dataclass
 
 from scripts.ci.paths import coverage_dir, repo_root
-from scripts.ci.subprocess_io import PYTEST_REQUIRED_PLUGINS, run_command
+from scripts.ci.subprocess_io import PYTEST_REQUIRED_PLUGINS, run_command, run_managed_pytest_command
 
 MIN_TOTAL_COVERAGE = 60.0
 TARGET_TOTAL_COVERAGE = 70.0
@@ -179,7 +179,7 @@ def run() -> tuple[bool, str]:
 
     completed_shards: list[str] = []
     for shard in COVERAGE_SHARDS:
-        run_cov = run_command(
+        run_cov = run_managed_pytest_command(
             _coverage_run_command(shard),
             env={"PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTHONNOUSERSITE": "1"},
             timeout=shard.timeout,

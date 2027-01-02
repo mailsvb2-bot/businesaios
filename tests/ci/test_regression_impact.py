@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from scripts.ci import regression_impact_hardened, step_doctor, step_ids, step_registry, step_regression_impact
+from scripts.ci import regression_impact, step_doctor, step_ids, step_registry, step_regression_impact
 from scripts.ci.plan_registry import plan_for_gate
 from scripts.ci.regression_impact import (
     IMPACT_RULES,
@@ -70,9 +70,9 @@ def test_hardened_changed_files_uses_first_parent_when_clean_main_diff_is_empty(
             return CommandOutcome(returncode=0, stdout="runtime/world_state/public_api.py\n", stderr="")
         return CommandOutcome(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(regression_impact_hardened, "run_command", fake_run_command)
+    monkeypatch.setattr(regression_impact, "run_command", fake_run_command)
 
-    assert regression_impact_hardened.changed_files() == ("runtime/world_state/public_api.py",)
+    assert regression_impact.changed_files() == ("runtime/world_state/public_api.py",)
     assert ("git", "diff", "--name-only", "HEAD^1..HEAD") in commands
 
 
@@ -85,3 +85,28 @@ def test_regression_impact_allows_removing_generated_artifacts(monkeypatch) -> N
 
     assert ok is True
     assert "changed_paths=2" in message
+
+
+def test_canonical_owner_preserves_deleted_and_hidden_paths(monkeypatch) -> None:
+    monkeypatch.delenv("BAIOS_CHANGED_FILES", raising=False)
+    monkeypatch.setenv("GITHUB_BASE_REF", "main")
+    seen = []
+
+    def fake_run_command(command, **_kwargs):
+        seen.append(command)
+        if command == ["git", "diff", "--name-only", "--diff-filter=D", "origin/main...HEAD"]:
+            return CommandOutcome(0, "./.pytest_cache/v/cache/nodeids\n", "")
+        if command == ["git", "diff", "--name-only", "origin/main...HEAD"]:
+            return CommandOutcome(0, ".github/workflows/ci.yml\n./.pytest_cache/v/cache/nodeids\n", "")
+        return CommandOutcome(1, "", "unexpected")
+
+    monkeypatch.setattr(regression_impact, "run_command", fake_run_command)
+    assert regression_impact.changed_files() == (".github/workflows/ci.yml", ".pytest_cache/v/cache/nodeids")
+    assert regression_impact.deleted_changed_files() == (".pytest_cache/v/cache/nodeids",)
+    assert blocked_artifact_paths((".pytest_cache/v/cache/nodeids",)) == (".pytest_cache/v/cache/nodeids",)
+    assert {rule.name for rule in impacted_rules((".github/workflows/ci.yml",))} == {"ci"}
+    assert len(seen) == 2
+    monkeypatch.setenv("BAIOS_CHANGED_FILES", r".github\workflows\ci.yml")
+    assert regression_impact.changed_files() == (".github/workflows/ci.yml",)
+    assert regression_impact.deleted_changed_files() == ()  # no unverified deletion claim
+    assert len(seen) == 2
