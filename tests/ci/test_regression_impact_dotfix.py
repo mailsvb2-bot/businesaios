@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from scripts.ci.regression_impact_dotfix import blocked_artifact_paths, impacted_rules, normalize_path
+from scripts.ci.regression_impact import blocked_artifact_paths, impacted_rules, normalize_path
 
 
 def test_dot_prefixed_workflow_paths_are_preserved_and_classified() -> None:

@@ -40,6 +40,13 @@ def test_child(tmp_path):
         data.rename(data.with_name(data.name + "-original"))
         data.mkdir()
         (data / "caller-owned").write_text("replacement")
+    if os.environ["BAI_TEMP_MODE"] == "held_sqlite":
+        import sqlite3
+        global retained_connections
+        retained_connections = [sqlite3.connect(root / "idempotency_records.sqlite3") for root in (data, tmp_path)]
+        for connection in retained_connections:
+            connection.execute("CREATE TABLE retained (id INTEGER)")
+            connection.commit()
     assert os.environ["BAI_TEMP_MODE"] != "failed"
 """
 
@@ -246,25 +253,27 @@ def test_runner_explicit_basetemp_remains_caller_owned(tmp_path):
 
 
 def _run_hard_exit(args, cwd, env, monkeypatch, launcher):
+    from scripts.ci import subprocess_io
+
+    # The parent owns a private root, the child writes exact allocation identities.
+    # Keep the real worker command but execute in the isolated fixture repository.
+    fixture_env = env
+    def isolated_command(command, *, timeout=None, env=None):
+        return subprocess.run(command, cwd=cwd, env={**fixture_env, **(env or {})}, text=True, capture_output=True, timeout=timeout)
+
+    monkeypatch.setattr(subprocess_io, "run_command", isolated_command)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("RUNNER_TEMP", fixture_env["RUNNER_TEMP"])
     if launcher == "ci":
-        from scripts.ci import subprocess_io
-
-        # Observe the real command constructed by run_pytest, changing only
-        # the working directory/environment to the isolated fixture project.
-        def isolated_command(command, *, timeout=None):
-            return subprocess.run(command, cwd=cwd, env=env, text=True, capture_output=True, timeout=timeout)
-
-        monkeypatch.setattr(subprocess_io, "run_command", isolated_command)
         return subprocess_io.run_pytest(args[1:], timeout=60)
-    else:
-        pytest.importorskip("coverage")
-        result = subprocess.run([sys.executable, "-m", "scripts.ci.coverage_pytest_runner", *args[3:]], cwd=cwd, env=env, text=True, capture_output=True, timeout=60)
-        assert any(p.stat().st_size > 0 for p in cwd.glob(".coverage.*")), "coverage must be saved before hard exit"
-        return result
+    pytest.importorskip("coverage")
+    result = subprocess_io.run_managed_pytest_command([sys.executable, "-m", "scripts.ci.coverage_pytest_runner", *args[3:]], timeout=60)
+    assert any(p.stat().st_size > 0 for p in cwd.glob(".coverage.*")), "coverage must be saved before hard exit"
+    return result
 
 
 @pytest.mark.parametrize("launcher", ["ci", "coverage"])
-@pytest.mark.parametrize(("mode", "expected_exit"), [("success", 0), ("failed", 1), ("collection_error", 2), ("replaced", 1)])
+@pytest.mark.parametrize(("mode", "expected_exit"), [("success", 0), ("failed", 1), ("collection_error", 2), ("replaced", 1), ("held_sqlite", 0)])
 def test_hard_exit_runners_release_process_owned_scratch(tmp_path, monkeypatch, launcher, mode, expected_exit):
     pytest.importorskip("hypothesis")
     shared, runner = tmp_path / "tmp", tmp_path / "runner"
@@ -283,7 +292,9 @@ def test_hard_exit_runners_release_process_owned_scratch(tmp_path, monkeypatch, 
         changed = Path(observed["data"])
         assert (changed / "caller-owned").read_text(encoding="utf-8") == "replacement"
         assert "scratch identity changed" in result.stderr
-        assert sorted(p.name for p in runner.iterdir()) == sorted(["caller-owned", changed.name, changed.name + "-original"])
+        assert changed.parent.parent == runner and changed.parent.name.startswith("bai-pytest-owned-")
+        assert sorted(p.name for p in changed.parent.iterdir()) == sorted(["owned.jsonl", changed.name, changed.name + "-original"])
+        assert sorted(p.name for p in runner.iterdir()) == sorted(["caller-owned", changed.parent.name])
     else:
         assert sorted(p.name for p in runner.iterdir()) == ["caller-owned"]
     assert (sentinel / "keep").read_text(encoding="utf-8") == "unchanged"

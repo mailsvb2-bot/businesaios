@@ -1,8 +1,13 @@
 from __future__ import annotations
 
 from scripts.ci.plan_registry import plan_for_gate
-from scripts.ci.regression_impact_dotfix import blocked_artifact_paths, impacted_rules, missing_fast_steps_for_paths
-from scripts.ci.regression_impact_hardened import changed_files, deleted_changed_files
+from scripts.ci.regression_impact import (
+    blocked_artifact_paths,
+    changed_files,
+    deleted_changed_files,
+    impacted_rules,
+    missing_fast_steps_for_paths,
+)
 from scripts.ci.step_baseline_contract import run as run_baseline_contract
 
 

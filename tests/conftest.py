@@ -52,10 +52,15 @@ def _owned_temp_dir(prefix: str, *, parent: Path | None = None) -> str:
     # On a hosted/self-hosted Actions runner, job-owned temp storage also
     # allows the job lifecycle to clean up after abrupt process termination.
     runner_temp = os.environ.get("RUNNER_TEMP") if os.environ.get("GITHUB_ACTIONS") == "true" else None
-    directory = tempfile.mkdtemp(prefix=prefix, dir=parent or (runner_temp if runner_temp and Path(runner_temp).is_dir() else None))
+    from scripts.ci.pytest_scratch import record_worker_path, worker_root
     from scripts.ci.subprocess_io import register_owned_pytest_scratch
 
+    managed = worker_root()
+    directory = tempfile.mkdtemp(prefix=prefix, dir=managed or parent or (runner_temp if runner_temp and Path(runner_temp).is_dir() else None))
     info = Path(directory).lstat()
+    if managed is not None:
+        record_worker_path(Path(directory), (info.st_dev, info.st_ino))
+        return directory  # Parent cleans only after worker handles are released.
     cleanup = partial(_remove_owned_temp_dir, directory, os.getpid(), (info.st_dev, info.st_ino))
     atexit.register(cleanup)
     register_owned_pytest_scratch(cleanup)

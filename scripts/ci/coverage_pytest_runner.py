@@ -65,8 +65,10 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    from scripts.ci.pytest_scratch import begin_worker
     from scripts.ci.subprocess_io import exit_pytest_process
 
+    begin_worker()
     exit_pytest_process(main())
 
 
