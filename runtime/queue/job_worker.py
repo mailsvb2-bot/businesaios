@@ -76,8 +76,7 @@ class JobWorker:
         return self._worker_id
     @contextmanager
     def _lease_heartbeat(self, job: JobRecord) -> Iterator[None]:
-        current = self._store.get(tenant_id=job.tenant_id, job_id=job.job_id) or job
-        window = self._lease_manager.visibility_window_for(job=current)
+        window = self._lease_manager.visibility_window_for(job=job)
         heartbeat_seconds = max(1.0, min(float(window.heartbeat_seconds), self._lease_seconds / 3.0))
         fencing_token = job.lease.fencing_token if job.lease is not None else None
         stop_event = Event()
@@ -122,17 +121,19 @@ class JobWorker:
                 job_id=candidate.job_id,
                 owner_id=self._worker_id,
                 lease_seconds=self._lease_seconds,
-                        now=moment + timedelta(seconds=monotonic() - tick_started),
+                now=moment + timedelta(seconds=monotonic() - tick_started) if now is not None else None,
             )
             if claimed is None:
                 report = self._replace(report, skipped=report.skipped + 1)
                 continue
             self._scheduler.commit_claimed_job(job=claimed, now=moment)
             report = self._replace(report, claimed=report.claimed + 1)
-            report = self._run_claimed(tenant_id=claimed.tenant_id, job=claimed, report=report, now=normalize_now())
+            report = self._run_claimed(tenant_id=claimed.tenant_id, job=claimed, report=report)
 
         return report
-    def _run_claimed(self, *, tenant_id: str, job: JobRecord, report: WorkerTickReport, now: datetime) -> WorkerTickReport:
+    def _run_claimed(self, *, tenant_id: str, job: JobRecord, report: WorkerTickReport) -> WorkerTickReport:
+        if not self._still_owns(tenant_id=tenant_id, job=job):
+            return self._replace(report, skipped=report.skipped + 1)
         try:
             with self._lease_heartbeat(job):
                 outcome = self._runner(job)
@@ -140,31 +141,32 @@ class JobWorker:
         except LeaseLostError:
             return self._replace(report, skipped=report.skipped + 1)
         except Exception as exc:
-            if not self._still_owns(tenant_id=tenant_id, job=job):
-                return self._replace(report, skipped=report.skipped + 1)
-            return self._handle_failure(tenant_id=tenant_id, job=job, report=report, exc=exc, result=None, now=now)
+            return self._handle_failure(tenant_id=tenant_id, job=job, report=report, exc=exc, result=None)
 
         # Never retry a successful runner because the terminal transition raced.
+        if result.ok:
+            if not self._still_owns(tenant_id=tenant_id, job=job):
+                return self._replace(report, skipped=report.skipped + 1)
+            try:
+                self._store.mark_succeeded(tenant_id=tenant_id, job_id=job.job_id, owner_id=self._worker_id, fencing_token=job.lease.fencing_token, now=normalize_now())
+            except (ValueError, PermissionError):
+                if not self._still_owns(tenant_id=tenant_id, job=job):
+                    return self._replace(report, skipped=report.skipped + 1)
+                raise
+            return self._replace(report, succeeded=report.succeeded + 1)
+        return self._handle_failure(tenant_id=tenant_id, job=job, report=report, exc=RuntimeError(result.error or result.status or "runner_reported_failure"), result=result)
+    def _still_owns(self, *, tenant_id: str, job: JobRecord) -> bool:
+        return bool(job.lease and self._store.get_active_claim(tenant_id=tenant_id, job_id=job.job_id,
+                    owner_id=self._worker_id, fencing_token=job.lease.fencing_token))
+
+    def _handle_failure(self, *, tenant_id: str, job: JobRecord, report: WorkerTickReport, exc: Exception, result: JobResult | None) -> WorkerTickReport:
         if not self._still_owns(tenant_id=tenant_id, job=job):
             return self._replace(report, skipped=report.skipped + 1)
-        if result.ok:
-            self._store.mark_succeeded(tenant_id=tenant_id, job_id=job.job_id, owner_id=self._worker_id, fencing_token=job.lease.fencing_token, now=normalize_now())
-            return self._replace(report, succeeded=report.succeeded + 1)
-        return self._handle_failure(tenant_id=tenant_id, job=job, report=report, exc=RuntimeError(result.error or result.status or "runner_reported_failure"), result=result, now=now)
-    def _still_owns(self, *, tenant_id: str, job: JobRecord) -> bool:
-        active = self._store.get(tenant_id=tenant_id, job_id=job.job_id)
-        return bool(active and active.lease and job.lease
-                    and active.lease.owner_id == self._worker_id
-                    and active.lease.fencing_token == job.lease.fencing_token)
-
-    def _handle_failure(self, *, tenant_id: str, job: JobRecord, report: WorkerTickReport, exc: Exception, result: JobResult | None, now: datetime) -> WorkerTickReport:
-        failure_moment = normalize_now(now)
+        failure_moment = normalize_now()
         error_text = self._format_error(exc)
         decision = self._retry_policy.classify(job=job, error=exc)
         retry_delay = result.retry_delay_seconds if result and result.retry_delay_seconds is not None else decision.delay_seconds
         token = job.lease.fencing_token if job.lease is not None else None
-        if not self._still_owns(tenant_id=tenant_id, job=job):
-            return self._replace(report, skipped=report.skipped + 1)
         try:
             if decision.move_to_dead_letter:
                 self._store.mark_dead_letter(tenant_id=tenant_id, job_id=job.job_id, error=error_text, owner_id=self._worker_id, fencing_token=token, now=failure_moment)

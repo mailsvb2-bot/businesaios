@@ -227,11 +227,12 @@ class SqliteJobStore:
         jid = _require_job_id(job_id)
         owner = _require_owner_id(owner_id)
         moment = normalize_now(now)
-        expiry = moment + timedelta(seconds=DEFAULT_QUEUE_STORE_POLICY.normalize_claim_lease_seconds(lease_seconds))
         candidate = self.get(tenant_id=tid, job_id=jid)
         if candidate is None or not candidate.is_claimable(now=moment):
             return None
         with self._lock, self._tx() as db:
+            moment = normalize_now(now)  # Live clocks start only after acquiring the write transaction.
+            expiry = moment + timedelta(seconds=DEFAULT_QUEUE_STORE_POLICY.normalize_claim_lease_seconds(lease_seconds))
             current = self._fetch_job(db, tenant_id=tid, job_id=jid)
             if current is None or not current.is_claimable(now=moment):
                 return None
@@ -282,9 +283,9 @@ class SqliteJobStore:
         jid = _require_job_id(job_id)
         owner = _require_owner_id(owner_id)
         token = validate_fencing_token(fencing_token=fencing_token)
-        moment = normalize_now(now)
         extension_seconds = DEFAULT_QUEUE_STORE_POLICY.normalize_claim_lease_seconds(lease_seconds)
         with self._lock, self._tx() as db:
+            moment = normalize_now(now)
             current = self._fetch_job(db, tenant_id=tid, job_id=jid)
             if current is None:
                 raise KeyError(f"job not found: tenant_id={tenant_id} job_id={job_id}")

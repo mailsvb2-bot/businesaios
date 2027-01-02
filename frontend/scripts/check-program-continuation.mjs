@@ -21,7 +21,7 @@ const program = {id:"program",tenant_id:"t",business_id:"b",status:"active",acce
   {position:1,title:"Первый",content_kind:"text",content_ref:"Материал 1"},
   {position:2,title:"Второй",content_kind:"text",content_ref:"Материал 2"}]};
 const customers = ["a", "b"].map(id=>({customer_id:id,status:"active",display_name:id==="a"?"Анна":"Борис",identities:[{status:"active",channel:"telegram",external_subject:id}]}));
-const enrollments = customers.map(c=>({id:"enroll-"+c.customer_id,customer_id:c.customer_id,progress:[{position:1,status:"pending"},{position:2,status:"pending"}]}));
+const enrollments = customers.map(c=>({id:"enroll-"+c.customer_id,customer_id:c.customer_id,tenant_id:"t",business_id:"b",program_id:program.id,enrolled_at_ms:1700000000000,status:"awaiting_delivery",progress:[{position:1,status:"pending"},{position:2,status:"pending"}]}));
 async function getJson(url) {
   if(url.endsWith("/program-drafts"))return {drafts:[]};
   if(url.endsWith("/programs"))return {programs:[controls.catalogScope==="foreign"?{...program,business_id:"foreign"}:program]};
@@ -32,7 +32,7 @@ async function getJson(url) {
   const continuation = controls.phase==="waiting"?{state:"awaiting_completion",lesson_position:1}:controls.phase==="finished"?{state:"completed",lesson_position:null}:{state:"requires_owner_review",lesson_position:2};
   return {outcomes,completions:completed,continuation,completion_action:{endpoint:"/actions/execute"}};
 }
-createRoot(document.getElementById("root")).render(<ProgramPublicationWorkspace apiBase="/fixture" apiKey="test-only" tenantId="t" businessId="b" customers={customers} sendableProviders={["telegram_bot"]} getJson={getJson} postJson={async(...args)=>{controls.mutations.push(args);throw new Error("mutation forbidden")}} onPrepareLessonSend={async x=>controls.prepared.push(x)} onRefreshCustomers={()=>{}} />);`);
+createRoot(document.getElementById("root")).render(<ProgramPublicationWorkspace apiBase="/fixture" apiKey="test-only" tenantId="t" businessId="b" customers={customers} customerListStatus="ready" sendableProviders={["telegram_bot"]} getJson={getJson} postJson={async(...args)=>{controls.mutations.push(args);throw new Error("mutation forbidden")}} onPrepareLessonSend={async x=>controls.prepared.push(x)} onRefreshCustomers={()=>{}} />);`);
   process.env.VITE_BAI_PROGRAM_LEARNER_PROGRESS = "true";
   server = await createServer({ root, configFile: false, plugins: [react()], server: { host: "127.0.0.1", port: 43291, strictPort: true }, logLevel: "error" });
   await server.listen();

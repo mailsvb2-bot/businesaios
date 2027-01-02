@@ -25,7 +25,7 @@ async function request(url, headers, body) {
 }
 const key = ${JSON.stringify(key)};
 const customers = [{customer_id:${JSON.stringify(customer)},status:"active",display_name:"Тестовый ученик",identities:[{status:"active",channel:"telegram",external_subject:"123456789"}]}];
-createRoot(document.getElementById("root")).render(<ProgramPublicationWorkspace apiBase="/api" apiKey={key} tenantId="tenant-a" businessId="draft-biz" customers={customers} sendableProviders={["telegram_bot"]} getJson={(url,h)=>request(url,h)} postJson={(url,b,h)=>request(url,h,b)} onPrepareLessonSend={()=>{throw Error("no send permitted")}} onRefreshCustomers={()=>{}}/>);`);
+createRoot(document.getElementById("root")).render(<ProgramPublicationWorkspace apiBase="/api" apiKey={key} tenantId="tenant-a" businessId="draft-biz" customers={customers} customerListStatus="ready" sendableProviders={["telegram_bot"]} getJson={(url,h)=>request(url,h)} postJson={(url,b,h)=>request(url,h,b)} onPrepareLessonSend={()=>{throw Error("no send permitted")}} onRefreshCustomers={()=>{}}/>);`);
   process.env.VITE_BAI_PROGRAM_LEARNER_PROGRESS = "true";
   server = await createServer({root,configFile:false,plugins:[react()],server:{host:"127.0.0.1",port:43752,strictPort:true,proxy:{"/api":{target:api,changeOrigin:true,secure:false,rewrite:p=>p.replace(/^\/api/,"")}}},logLevel:"error"});
   await server.listen();
