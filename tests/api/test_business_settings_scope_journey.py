@@ -32,6 +32,8 @@ def test_business_settings_scope_signed(tmp_path, backend):
         "RUNTIME_DIR": str(tmp_path / "runtime"),
         "TENANT_ID": "proof-tenant",
         "BAI_UNIFIED_ORGANIZATION_SETTINGS_ENABLED": "1",
+        "BAI_ORGANIZATION_NAME_CANONICAL_ENABLED": "1",
+        "BAI_BUSINESS_TIMEZONE_CANONICAL_ENABLED": "1",
         "BUSINESAIOS_KEY_PROVIDER_MASTER_KEY_PATH": str(tmp_path / "master.key"),
         "API_CONTROL_PLANE_API_KEY_PEPPER": "isolated-settings-proof",
         "BUSINESAIOS_API_IDEMPOTENCY_PATH": str(tmp_path / "api-idem.db"),
@@ -156,10 +158,40 @@ def assert_view(view, bid):
 def _run():
     f = build_fixture()
     with TestClient(f.surface.http_app, base_url="https://testserver") as client:
+        views = {}
         for bid, headers in f.headers.items():
             r = client.get("/business-workspace/settings", headers=headers)
             assert r.status_code == 200, r.text
-            assert_view(r.json(), bid)
+            view = r.json()
+            assert_view(view, bid)
+            # Lazy timezone hydration and name revision have the same canonical owner.
+            assert view["organization_updated_at_ms"] == view["organization"]["updated_at_ms"]
+            views[bid] = view
+        before = views["studio"]
+        body = {
+            "business_name": "Studio updated",
+            "activity_description": "Synthetic owner profile",
+            "timezone_name": "Asia/Dubai",
+            "expected_revision": before["revision"],
+            "expected_organization_updated_at_ms": before["organization_updated_at_ms"],
+        }
+        receipt = client.post(
+            "/business-workspace/settings", json=body,
+            headers={**f.headers["studio"], "x-idempotency-key": "settings-canonical-owner-proof"},
+        )
+        assert receipt.status_code == 200, receipt.text
+        latest = client.get("/business-workspace/settings", headers=f.headers["studio"])
+        assert latest.status_code == 200, latest.text
+        current = latest.json()
+        assert_view(current, "studio")
+        assert current["revision"] == before["revision"] + 1 == receipt.json()["revision"]
+        for field in ("business_name", "activity_description", "timezone_name"):
+            assert current[field] == body[field] == receipt.json()[field]
+        assert current["organization"]["name"] == body["business_name"]
+        assert current["organization_updated_at_ms"] == current["organization"]["updated_at_ms"] == receipt.json()["organization_updated_at_ms"]
+        foreign = client.get("/business-workspace/settings", headers=f.headers["service"])
+        assert foreign.status_code == 200
+        assert foreign.json() == views["service"]
     print("BUSINESS_SETTINGS_SCOPE_VERIFIED")
 
 

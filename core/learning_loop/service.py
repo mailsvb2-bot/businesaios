@@ -41,8 +41,7 @@ class DefaultLearningLoopService:
         if plan.metadata.get("policy_id") != policy_id or plan.subject_key != subject_id:
             return {**base, "status": "insufficient_evidence", "reason": "experiment_policy_scope_mismatch"}
         metric = next(item for item in plan.metrics if item.metric_key == metric_key)
-        valid = isfinite(summary.uplift) and isfinite(summary.p_value) and 0 <= summary.p_value <= 1
-        if not valid:
+        if not (isfinite(summary.uplift) and isfinite(summary.p_value) and 0 <= summary.p_value <= 1):
             return {**base, "status": "insufficient_evidence", "reason": "invalid_experiment_statistics"}
         fingerprint = payload_hash({"plan": asdict(plan), "result": asdict(result)})
         if expected_evidence and expected_evidence != fingerprint:
@@ -67,7 +66,8 @@ class DefaultLearningLoopService:
             "experiment_id": experiment_id, "metric_key": metric_key, "result_id": result.result_id,
             "evidence_fingerprint": fingerprint, "policy_scope": "business_advisory", "versioned_policy": versioned,
             "deployment_block_reason": "platform_policy_requires_platform_governance",
-            "control_exposures": result.control.exposures, "treatment_exposures": result.treatment.exposures,
+            "control_exposures": result.control.exposures, "control_conversions": result.control.conversions,
+            "treatment_exposures": result.treatment.exposures, "treatment_conversions": result.treatment.conversions,
             "uplift": summary.uplift, "p_value": summary.p_value, "significant": summary.significant,
             "risk_level": summary.risk_level.value, "rollout_decision": summary.rollout_decision.value,
             "reasons": list(summary.reasons), "proposal": asdict(proposal),

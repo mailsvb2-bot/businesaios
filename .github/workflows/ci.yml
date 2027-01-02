@@ -159,6 +159,18 @@ jobs:
           node --test ../tests/browser/dbm-recovery-contract.test.mjs
           node --test ../tests/browser/market-hypothesis-intent.test.mjs
           node ./scripts/check-owner-workspace-deferred.mjs
+          node --test ../tests/browser/support-consent-evidence.test.mjs
+          node ./scripts/check-owner-support-consent.mjs
+          node ./scripts/check-advertising-library-evidence.mjs
+      - name: Prove signed advertising library owner readback and download on Chromium
+        shell: bash
+        run: |
+          set -euo pipefail
+          PROOF_CHROMIUM="$(cd frontend && node -e 'console.log(require("@playwright/test").chromium.executablePath())')" \
+            PROOF_PYTHON=python bash tests/browser/run-advertising-brief-revision-proof.sh | tee "$RUNNER_TEMP/advertising-library-proof.log"
+          for width in 390 1440; do
+            grep -q "ADVERTISING_LIBRARY_SIGNED_BROWSER_OK $width " "$RUNNER_TEMP/advertising-library-proof.log"
+          done
       - name: Run canonical browser gate
         run: python -m scripts.ci.cli --gate browser
       - name: Rebuild canonical production frontend bundle

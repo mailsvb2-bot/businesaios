@@ -40,7 +40,7 @@ test("owner reviews exact messenger draft without silently substituting another 
     if (initial) { markCatalogHeld(); await catalogGate; }
     return route.fulfill({json:data});
   });
-  await page.route("**/api/business-workspace/customers**", route=>route.fulfill({json:{customers:[{customer_id:"unrelated",display_name:"Другой клиент",status:"active",identities:[{channel:"telegram",status:"active",external_subject:"99999"}]}]}}));
+  await page.route("**/api/business-workspace/customers**", route=>route.fulfill({json:{tenant_id:owner.tenant_id,business_id:owner.business_id,timeline:{available:true,entries:[]},customers:[{customer_id:"unrelated",display_name:"Другой клиент",status:"active",identities:[{channel:"telegram",status:"active",external_subject:"99999"}]}]}}));
   await page.route("**/api/goals/execute", async route=>{
     const runId = `${runPrefix}-${++sequence}`;
     persist(runId,owner.business_id,target[draftMode]);

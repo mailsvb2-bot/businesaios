@@ -1,9 +1,13 @@
 import { useEffect, useRef, useState } from "react";
+import {isSupportConsentState,isSupportConsentAudit,consentAuditAfterReceipt} from "./supportConsentEvidence.js";
 
 /** Owner support inbox. All state comes from the authenticated canonical API. */
 // P3-50: public brand is ClientPlatform (internal code, APIs, audit text and e-mail subject keep BusinessAIOS).
 const PUBLIC_BRAND = "ClientPlatform";
-export function SupportCasesWorkspace({ apiBase, apiKey, getJson, postJson }) {
+export function SupportCasesWorkspace(props) {
+  return <ScopedSupportCasesWorkspace key={JSON.stringify([props.apiBase,props.apiKey])} {...props}/>;
+}
+function ScopedSupportCasesWorkspace({ apiBase, apiKey, getJson, postJson }) {
   const [cases, setCases] = useState([]);
   const [category, setCategory] = useState("technical");
   const [summary, setSummary] = useState("");
@@ -13,7 +17,16 @@ export function SupportCasesWorkspace({ apiBase, apiKey, getJson, postJson }) {
   const [caseHistory, setCaseHistory] = useState(null);
   const [diagnosticAccess, setDiagnosticAccess] = useState({});
   const [durationSeconds, setDurationSeconds] = useState(900);
-  const diagnosticPending = useRef(null);
+  const [diagnosticPending,setDiagnosticPending] = useState(null);
+  const consentLock=useRef(false),live=useRef(true);
+  useEffect(()=>{live.current=true;return()=>{live.current=false}},[]);
+  useEffect(()=>{
+    const next=Math.min(...Object.values(diagnosticAccess).filter(value=>value.active).map(value=>value.expires_at_ms));
+    if(!Number.isFinite(next))return;
+    const timer=setTimeout(()=>setDiagnosticAccess(previous=>Object.fromEntries(Object.entries(previous)
+      .filter(([,value])=>!value.active||value.expires_at_ms>Date.now()))),Math.min(2147483647,Math.max(1,next-Date.now())));
+    return()=>clearTimeout(timer);
+  },[diagnosticAccess]);
   const [historyBusy, setHistoryBusy] = useState("");
   const [historyError, setHistoryError] = useState(null);
   const historyEpoch = useRef(0);
@@ -61,6 +74,7 @@ export function SupportCasesWorkspace({ apiBase, apiKey, getJson, postJson }) {
   const refresh = async () => {
     if (busy || !apiKey) return;
     setBusy("refresh");
+    setDiagnosticAccess({});
     setError("");
     try {
       const payload = await getJson(url, headers);
@@ -77,64 +91,68 @@ export function SupportCasesWorkspace({ apiBase, apiKey, getJson, postJson }) {
     }
   };
 
-  const accessState = async (item) => {
-    if (busy || !apiKey) return;
-    const label = "access:" + item.id;
-    setBusy(label);
-    setError("");
-    try {
-      const state = await getJson(url + "/" + encodeURIComponent(item.id) + "/access", headers);
-      if (state?.case_id !== item.id || typeof state.active !== "boolean" ||
-          !Array.isArray(state.entries) || !Number.isInteger(state.total)) {
-        throw new Error("Сервер не подтвердил журнал диагностических разрешений.");
-      }
-      setDiagnosticAccess((old) => ({ ...old, [item.id]: state }));
-    } catch (reason) {
-      setError("Не удалось проверить доступ поддержки: " + (reason.message || "ошибка сети"));
-    } finally {
-      setBusy("");
-    }
+  const forgetAccess = caseId => setDiagnosticAccess(old => Object.fromEntries(Object.entries(old).filter(([id])=>id!==caseId)));
+  const readAccess = async caseId => {
+    const audit=await getJson(url+"/"+encodeURIComponent(caseId)+"/access",headers);
+    if(!isSupportConsentAudit(audit,caseId))throw Error("consent_audit_unverified");
+    return audit;
   };
-
-  const changeAccess = async (item, action) => {
-    if (busy || !apiKey) return;
-    const current = diagnosticAccess[item.id];
-    if (action === "revoke" && (!current?.active || !current?.grant_id)) return;
-    if (action === "grant" && (item.status !== "claimed" || current?.active)) return;
-    const signature = [item.id, item.revision, action,
-      action === "grant" ? durationSeconds : current.grant_id].join(":");
-    if (diagnosticPending.current?.signature !== signature) {
-      diagnosticPending.current = { signature, key: "support-consent-" + crypto.randomUUID() };
-    }
-    setBusy("consent:" + item.id);
-    setError("");
-    setNotice("");
+  const displayAccess = (caseId,audit) => {
+    if(live.current)setDiagnosticAccess(old=>({...old,[caseId]:audit}));
+  };
+  const accessState = async item => {
+    if (busy || !apiKey || consentLock.current) return;
+    consentLock.current=true;setBusy("access:"+item.id);setError("");forgetAccess(item.id);
     try {
-      const response = await postJson(url + "/" + encodeURIComponent(item.id) +
-        (action === "grant" ? "/grant-access" : "/revoke-access"),
-      action === "grant"
-        ? { expected_case_revision: item.revision, duration_seconds: durationSeconds,
-            idempotency_key: diagnosticPending.current.key }
-        : { grant_id: current.grant_id, idempotency_key: diagnosticPending.current.key },
-      headers);
-      if (response?.case_id !== item.id || response.active !== (action === "grant")) {
-        throw new Error("Изменение диагностического доступа не подтверждено.");
+      const audit=await readAccess(item.id);
+      if(!live.current)return;
+      if(diagnosticPending?.caseId===item.id&&diagnosticPending.receipt){
+        if(!consentAuditAfterReceipt(audit,diagnosticPending.receipt))throw Error("stale_consent_audit");
+        setDiagnosticPending(null);
+        setNotice("Команда принята. Ниже актуальное состояние согласия из журнала.");
       }
-      diagnosticPending.current = null;
-      const audit = await getJson(url + "/" + encodeURIComponent(item.id) + "/access", headers);
-      if (audit?.case_id !== item.id || !Array.isArray(audit.entries)) {
-        throw new Error("Не получено подтверждение в журнале.");
+      displayAccess(item.id,audit);
+    } catch {if(live.current)setError("Не удалось подтвердить актуальный диагностический доступ.");}
+    finally {consentLock.current=false;if(live.current)setBusy("");}
+  };
+  const executeConsent = async operation => {
+    if(busy||!apiKey||consentLock.current)return;
+    consentLock.current=true;setBusy("consent:"+operation.caseId);setError("");setNotice("");
+    forgetAccess(operation.caseId);
+    let known=operation.receipt;
+    setDiagnosticPending(operation);
+    try{
+      if(!known){
+        const result=await postJson(url+"/"+encodeURIComponent(operation.caseId)+"/"+operation.action+"-access",operation.body,headers);
+        if(!live.current)return;
+        // The API replay returns current state, not immutable command success.
+        // Keep the accepted response as a lower fact-revision bound only.
+        if(!isSupportConsentState(result,operation.caseId))throw Error("consent_receipt_unverified");
+        known=result;
+        setDiagnosticPending({...operation,receipt:known});
       }
-      setDiagnosticAccess((old) => ({ ...old, [item.id]: audit }));
-      setNotice(action === "grant"
-        ? "Доступ к агрегированной диагностике разрешён на ограниченный срок."
-        : "Диагностический доступ поддержки отозван.");
-    } catch (reason) {
-      setError("Разрешение не подтверждено: " + (reason.message || "ошибка сети") +
-        ". Повтор сохраняет идентификатор операции.");
-    } finally {
-      setBusy("");
-    }
+      const audit=await readAccess(operation.caseId);
+      if(!live.current)return;
+      if(!consentAuditAfterReceipt(audit,known))throw Error("stale_consent_audit");
+      displayAccess(operation.caseId,audit);
+      setDiagnosticPending(null);
+      setNotice("Команда принята. Ниже актуальное состояние согласия из журнала.");
+    }catch{
+      if(live.current)setError(known?
+        "Команда принята, но актуальное состояние не подтверждено. Повторяем только чтение журнала.":
+        "Ответ команды неизвестен. Исходная команда сохранена; повтор возможен только по вашему решению.");
+    }finally{consentLock.current=false;if(live.current)setBusy("");}
+  };
+  const changeAccess = (item,action) => {
+    if(busy||!apiKey||consentLock.current||diagnosticPending)return;
+    const current=diagnosticAccess[item.id];
+    if(!current||!isSupportConsentAudit(current,item.id))return;
+    if(action==="revoke"&&(!current.active||!current.grant_id))return;
+    if(action==="grant"&&(item.status!=="claimed"||current.active))return;
+    const key="support-consent-"+crypto.randomUUID();
+    const body=action==="grant"?{expected_case_revision:item.revision,duration_seconds:durationSeconds,idempotency_key:key}:
+      {grant_id:current.grant_id,idempotency_key:key};
+    void executeConsent({caseId:item.id,action,body,receipt:null});
   };
 
   const create = async (event) => {
@@ -184,6 +202,14 @@ export function SupportCasesWorkspace({ apiBase, apiKey, getJson, postJson }) {
       <p className="muted-text">Обращение привязано к вашему бизнесу. Не вставляйте в текст пароли, токены и ключи доступа.</p>
       {error ? <div className="error-box inline-error" role="alert">{error}</div> : null}
       {notice ? <p role="status">{notice}</p> : null}
+      {diagnosticPending?<section aria-label="Сверка согласия на диагностику">
+        <p>Состояние согласия по обращению {diagnosticPending.caseId} требует подтверждения.</p>
+        <button type="button" className="ghost" disabled={Boolean(busy)} onClick={()=>void executeConsent(diagnosticPending)}>
+          {diagnosticPending.receipt?"Повторить проверку журнала":"Повторить исходную команду согласия"}
+        </button>
+        {!diagnosticPending.receipt?<button type="button" className="ghost" disabled={Boolean(busy)}
+          onClick={()=>{if(window.confirm("Не повторять предыдущую команду? Сначала заново проверьте актуальное согласие.")){forgetAccess(diagnosticPending.caseId);setDiagnosticPending(null);setNotice("Исходная команда не подтверждена. Проверьте согласие по обращению.");}}}>Не повторять команду согласия</button>:null}
+      </section>:null}
       <form onSubmit={create}>
         <label>Тема
           <select value={category} disabled={Boolean(busy)} onChange={(e) => { setCategory(e.target.value); pending.current = null; }}>
@@ -230,21 +256,21 @@ export function SupportCasesWorkspace({ apiBase, apiKey, getJson, postJson }) {
                       ? "разрешена" : "запрещена"}.
                       Событий аудита: {diagnosticAccess[item.id].total ?? 0}.</p>
                     {diagnosticAccess[item.id].active ? (
-                      <button type="button" className="ghost" disabled={Boolean(busy)}
+                      <button type="button" className="ghost" disabled={Boolean(busy)||!!diagnosticPending}
                         onClick={() => void changeAccess(item, "revoke")}>
                         Отозвать согласие
                       </button>
                     ) : item.status === "claimed" ? (
                       <>
                         <label>Срок согласия
-                          <select value={durationSeconds} disabled={Boolean(busy)}
-                            onChange={(e) => { setDurationSeconds(Number(e.target.value)); diagnosticPending.current = null; }}>
+                          <select value={durationSeconds} disabled={Boolean(busy)||!!diagnosticPending}
+                            onChange={(e) => setDurationSeconds(Number(e.target.value))}>
                             <option value={300}>5 минут</option>
                             <option value={900}>15 минут</option>
                             <option value={3600}>60 минут</option>
                           </select>
                         </label>
-                        <button type="button" className="ghost" disabled={Boolean(busy)}
+                        <button type="button" className="ghost" disabled={Boolean(busy)||!!diagnosticPending}
                           onClick={() => void changeAccess(item, "grant")}>
                           Разрешить ограниченную диагностику
                         </button>

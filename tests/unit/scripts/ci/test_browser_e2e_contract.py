@@ -26,7 +26,7 @@ EVENT_SPEC = "event-landing-journey.spec.js"
 EVENT_SOURCE_SHA = "bb97a853f730079803d21bf12fb19db8cd12494759061fc97b9bb4b83be86ba2"
 SUPPORT_TITLE = "support console rejects owner credentials and processes bounded cases without key persistence"
 SUPPORT_SPEC = "support-operator-journey.spec.js"
-SUPPORT_SOURCE_SHA = "b4a134166583e33787ba3ad2695dfc0bdf3cc851cdd687a69cd13b9591710258"
+SUPPORT_SOURCE_SHA = "b5110105112fe6a6aa784bb5d1dad20ab94ce59b3ead6ad7ce09fda5ff6d851e"
 PROGRAM_TITLE = "owner creates and publishes a multi-lesson program through the canonical catalog"
 PROGRAM_SPEC = "program-publication-journey.spec.js"
 PROGRAM_SOURCE_SHA = "7cb8dc79fcfe5a7dbbaaee5f961ce32c7976486eb3e224f0627b8b9167262575"
@@ -40,13 +40,13 @@ COMMERCIAL_CASES = (
     ("mature_growth_review_completion", "owner does not repeat growth review actions omitted from bounded history", "rejected", "growth-completion"),
 )
 COMMERCIAL_SPEC = "commercial-sale-journey.spec.js"
-COMMERCIAL_SOURCE_SHA = "371d8ecaf53391d3e15b35d0922dc30ca4e5901cba36bc5fb995566271c7b791"
+COMMERCIAL_SOURCE_SHA = "85c602b4b2f580f9e318dbf6abbba662e7b2fb7f72d1e726737bf2391f9f6054"
 DIRECTORY_TITLE = "platform directory search is scoped, audited and cleared on revocation"
 DIRECTORY_SPEC = "platform-directory-journey.spec.js"
 DIRECTORY_SOURCE_SHA = "dab3b0d2dcb32bedbba080addf495b7778b6d71f0cccb59021f07be2d6e5b0ba"
 RECOVERY_TITLE = "owner recovers an existing lesson approval without browser-local IDs or a duplicate send"
 RECOVERY_SPEC = "program-lesson-recovery.spec.js"
-RECOVERY_SOURCE_SHA = "b67afcacae301fe77d652421ed3b50836bd9f7b4850f240ebd6763d8ae69fdc8"
+RECOVERY_SOURCE_SHA = "565739f5841bbe98ffacd388af2c4f9131d7952b581de7021d7814b43ada9914"
 CALENDAR_TITLE = "owner publication calendar distinguishes unprovisioned accounts and manual status"
 CALENDAR_SPEC = "publication-calendar-journey.spec.js"
 CALENDAR_SOURCE_SHA = "befce83ed5c9c52b5cb1c713dd503f92d16a4c9f218b1f49fb5af4b7456a197f"
@@ -67,7 +67,7 @@ EVENT_PROMOTION_SPEC = "event-promotion-journey.spec.js"
 EVENT_PROMOTION_SOURCE_SHA = "ac966e23c00e36f379fa7ac1b179613fecdc593e493d3133d5e10d64e9d8d627"
 DRAFT_MESSENGER_TITLE = "owner reviews exact messenger draft without silently substituting another recipient"
 DRAFT_MESSENGER_SPEC = "decision-draft-messenger-journey.spec.js"
-DRAFT_MESSENGER_SOURCE_SHA = "483c7829f5906ca8f510dca814c851fb8e61e88478dc05d4e45c536b80dc434d"
+DRAFT_MESSENGER_SOURCE_SHA = "eb7fce97bb603d77cec370661e60f684f1cf27068550b306619fd39493ccf036"
 BROWSER_SCENARIOS = (
     (TITLE, SPEC), (NO_PROVIDER_TITLE, SPEC), (EVENT_TITLE, EVENT_SPEC), (SUPPORT_TITLE, SUPPORT_SPEC),
     (PROGRAM_TITLE, PROGRAM_SPEC), *((case[1], COMMERCIAL_SPEC) for case in COMMERCIAL_CASES), (DIRECTORY_TITLE, DIRECTORY_SPEC),

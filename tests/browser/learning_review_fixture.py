@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from urllib.parse import urlparse
 
 import uvicorn
 from fastapi.responses import FileResponse, HTMLResponse
@@ -17,15 +18,20 @@ from tests.api.test_owner_cost_statement_journey import build_cost_proof_fixture
 def main():
     runtime = Path(sys.argv[1]).resolve()
     bundle = runtime / "bundle.js"
+    backend = os.environ.get("STORAGE_BACKEND")
+    if backend == "postgres":
+        dsn = urlparse(os.environ.get("POSTGRES_DSN", ""))
+        if (dsn.hostname, dsn.username, dsn.path) != ("127.0.0.1", "bai_stage37", "/bai_stage37_proof"):
+            raise RuntimeError("isolated_loopback_postgres_required")
     if (not runtime.name.startswith("businessaios-owner-cost-proof-") or not bundle.is_file()
             or Path(os.environ.get("DATA_DIR", "")).resolve() != runtime / "data"
-            or os.environ.get("STORAGE_BACKEND") != "sqlite"):
+            or backend not in {"sqlite", "postgres"}):
         raise RuntimeError("isolated_loopback_learning_fixture_required")
     fixture = build_cost_proof_fixture()
     app = fixture.surface.http_app
     store = fixture.surface.dependency_container.canonical_business_event_store()
     service = build_experiments_service(event_store=store, **fixture.scope)
-    for name, conversions in (("positive",600),("hold",200),("draft",None)):
+    for name, conversions in (("positive",600),("hold",200),("zero",300),("draft",None)):
         plan = ExperimentPlanBuilder().build(
             name="Synthetic " + name, hypothesis="Synthetic conversion experiment", subject_key="lead",
             audience_key=name, owner="owner", experiment_id="exp-fixture-" + name,
@@ -36,7 +42,7 @@ def main():
         service.register_experiment(plan, activate=conversions is not None)
         if conversions is not None:
             service.evaluate_from_snapshots(experiment_id=plan.experiment_id, primary_metric_key="conversion_rate",
-                                            control_exposures=2000, control_conversions=200,
+                                            control_exposures=2000, control_conversions=0 if name=="zero" else 200,
                                             treatment_exposures=2000, treatment_conversions=conversions)
 
     @app.get("/")
@@ -62,4 +68,5 @@ def main():
     uvicorn.run(app,host="127.0.0.1",port=int(sys.argv[2]),log_level="warning",ssl_certfile=str(runtime/"cert.pem"),ssl_keyfile=str(runtime/"key.pem"))
 
 
-if __name__ == "__main__": main()
+if __name__ == "__main__":
+    main()

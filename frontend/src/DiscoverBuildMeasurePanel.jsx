@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { confirmDiscovery, confirmObservation, confirmBlueprint, confirmDecision, confirmMeasurement, confirmSuggestions } from "./processJourneyEvidence.mjs";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { confirmDiscovery, confirmObservation, confirmBlueprint, confirmDecision, confirmMeasurement, confirmSuggestions, confirmSavedBlueprint } from "./processJourneyEvidence.mjs";
 import "./DiscoverBuildMeasurePanel.css";
 
 // P3-50: public brand is ClientPlatform (internal code, APIs, audit text and e-mail subject keep BusinessAIOS).
@@ -38,6 +38,7 @@ export function DiscoverBuildMeasurePanel({ enabled, tenantId, businessId, sessi
   const [selected, setSelected] = useState(null);
   const [blueprint, setBlueprint] = useState(null);
   const [decisionResult, setDecisionResult] = useState(null);
+  const [historicalDecision, setHistoricalDecision] = useState(false);
   const [measurement, setMeasurement] = useState(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
@@ -47,9 +48,9 @@ export function DiscoverBuildMeasurePanel({ enabled, tenantId, businessId, sessi
   const [suggestions, setSuggestions] = useState(null);
   const generation = useRef(0), locked = useRef(false), pendingRef = useRef(null), confirmed = useRef(new Map());
   const owner = { tenantId, businessId };
-  const clearPlan = () => { setBlueprint(null); setDecisionResult(null); setMeasurement(null); };
+  const clearPlan = () => { setBlueprint(null); setDecisionResult(null); setHistoricalDecision(false); setMeasurement(null); };
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     generation.current++; locked.current=false; pendingRef.current=null; confirmed.current.clear();
     setSnapshot(null); setSelected(null); clearPlan(); setPending(null); setObservation(emptyObservation());
     setSuggestions(null); setBusy(""); setError(""); setStatusText("");
@@ -57,6 +58,7 @@ export function DiscoverBuildMeasurePanel({ enabled, tenantId, businessId, sessi
   }, [enabled,tenantId,businessId,sessionKey,onDiscover]);
 
   const opportunities = Array.isArray(snapshot?.opportunities) ? snapshot.opportunities : [];
+  const savedBlueprints = Array.isArray(snapshot?.saved_blueprints) ? snapshot.saved_blueprints : [];
   const selectedOpportunity = useMemo(() => opportunities.find(item => item.opportunity_id === selected) || null, [opportunities,selected]);
   const start = kind => {
     if (!enabled || locked.current) return null;
@@ -90,6 +92,17 @@ export function DiscoverBuildMeasurePanel({ enabled, tenantId, businessId, sessi
     catch{if(run.current())setError("Не удалось безопасно прочитать процессные факты. Никаких действий не выполнено.");}
     finally{run.finish();}
   }
+  function reopenSaved(plan) {
+    if(locked.current || pendingRef.current)return;
+    try {
+      const checked=confirmSavedBlueprint(plan,owner);
+      clearPlan();setSelected(null);setBlueprint(checked);
+      setHistoricalDecision(checked.decision_recorded);
+      const previous=confirmed.current.get(checked.blueprint.blueprint_id);
+      if(previous && checked.decision_recorded===true)setDecisionResult(confirmDecision(previous,owner,checked));
+      setError("");setStatusText(checked.decision_recorded===true ? "Ранее переданная цель восстановлена из серверной истории. Проверка эффекта использует исходный план и новые факты." : checked.decision_recorded===null ? "Состояние передачи цели не подтверждено; повторная передача заблокирована." : "Ранее сохранённый план восстановлен. Цель ещё не передана.");
+    } catch { clearPlan();setError("Исторический план не подтверждён."); }
+  }
   function selectOpportunity(item) {
     if (locked.current || pendingRef.current || selected===item.opportunity_id)return;
     generation.current++;setSelected(item.opportunity_id);clearPlan();setError("");setStatusText("");
@@ -121,14 +134,23 @@ export function DiscoverBuildMeasurePanel({ enabled, tenantId, businessId, sessi
         const result=await onBuild(attempt.opportunity,attempt.body,attempt.key);
         if(!run.current())return;
         const checked=confirmBlueprint(result,owner,attempt.opportunity,attempt.body);
-        clearAttempt();setBlueprint(checked);
+        const saved=savedBlueprints.find(plan=>plan.blueprint.blueprint_id===checked.blueprint.blueprint_id);
+        if(saved){
+          confirmSavedBlueprint(saved,owner);
+          if(saved.decisioncore_advisory.metadata.baseline_fingerprint!==checked.decisioncore_advisory.metadata.baseline_fingerprint)throw Error("process_evidence_unconfirmed");
+          setHistoricalDecision(saved.decision_recorded);
+          if(saved.decision_recorded===true)setStatusText("Для этого плана уже подтверждён результат DecisionCore.");
+        }
         const previous=confirmed.current.get(checked.blueprint.blueprint_id);
-        if(previous){setDecisionResult(confirmDecision(previous,owner,checked));setStatusText("Для этого плана уже подтверждён результат DecisionCore.");}
+        const receipt=previous?confirmDecision(previous,owner,checked):null;
+        clearAttempt();setBlueprint(checked);
+        if(receipt){setDecisionResult(receipt);setStatusText("Для этого плана уже подтверждён результат DecisionCore.");}
       } else if(attempt.kind==="decision"){
         const result=await onRunBlueprintDecision(attempt.plan.blueprint.blueprint_id,attempt.key);
         if(!run.current())return;
         const checked=confirmDecision(result,owner,attempt.plan);
         confirmed.current.set(attempt.plan.blueprint.blueprint_id,checked);
+        setSnapshot(old=>old && Array.isArray(old.saved_blueprints) ? {...old,saved_blueprints:old.saved_blueprints.map(plan=>plan.blueprint.blueprint_id===attempt.plan.blueprint.blueprint_id ? {...plan,decision_recorded:true} : plan)} : old);
         clearAttempt();setDecisionResult(checked);
         setStatusText("Цель передана существующему DecisionCore. Это ещё не доказательство исполнения вмешательства.");
       }
@@ -164,7 +186,7 @@ export function DiscoverBuildMeasurePanel({ enabled, tenantId, businessId, sessi
     setAttempt(request);await executeAttempt(request);
   }
   async function sendGoal() {
-    if(!blueprint?.blueprint?.blueprint_id || !onRunBlueprintDecision || decisionResult || pendingRef.current || locked.current)return;
+    if(!blueprint?.blueprint?.blueprint_id || !onRunBlueprintDecision || decisionResult || historicalDecision!==false || pendingRef.current || locked.current)return;
     const id=blueprint.blueprint.blueprint_id;
     const previous=confirmed.current.get(id);if(previous){setDecisionResult(previous);return;}
     setMeasurement(null);
@@ -179,7 +201,7 @@ export function DiscoverBuildMeasurePanel({ enabled, tenantId, businessId, sessi
     finally{run.finish();}
   }
   async function measure() {
-    if(!blueprint?.blueprint?.blueprint_id || !onMeasure || !decisionResult || pendingRef.current)return;
+    if(!blueprint?.blueprint?.blueprint_id || !onMeasure || (!decisionResult && historicalDecision!==true) || pendingRef.current)return;
     const run=start("measure");if(!run)return;
     const plan=blueprint;setMeasurement(null);
     try{
@@ -216,7 +238,7 @@ export function DiscoverBuildMeasurePanel({ enabled, tenantId, businessId, sessi
       <div className="dbm-steps" aria-label="Этапы Discover Build Measure">
         <span className={snapshot ? "done" : "active"}>1. Discover</span>
         <span className={blueprint ? "done" : snapshot ? "active" : ""}>2. Build</span>
-        <span className={roi ? "done" : decisionResult ? "active" : ""}>3. Measure</span>
+        <span className={roi ? "done" : decisionResult || historicalDecision===true ? "active" : ""}>3. Measure</span>
       </div>
 
       <details className="dbm-evidence-entry">
@@ -287,17 +309,27 @@ export function DiscoverBuildMeasurePanel({ enabled, tenantId, businessId, sessi
         </div>
       ) : null}
 
+      {snapshot && snapshot.saved_blueprints===undefined && <p className="dbm-note">История прежних планов не подтверждена этой версией сервера.</p>}
+      {savedBlueprints.length>0 && <section aria-label="Сохранённые планы автоматизации" className="dbm-card">
+        <h4>Сохранённые планы автоматизации</h4>
+        <p>Планы сохраняют исходную базу до вмешательства. Новые факты не переписывают эту базу.</p>
+        {savedBlueprints.map(plan=><article key={plan.blueprint.blueprint_id} className="timeline-row">
+          <strong>{plan.blueprint.process_key} · {plan.blueprint.goal}</strong>
+          <span>{plan.decision_recorded===true?"Передача цели зафиксирована; эффект проверяется отдельно":plan.decision_recorded===false?"Цель ещё не передана":"Статус передачи неизвестен"}</span>
+          <button type="button" className="ghost" disabled={Boolean(busy)||Boolean(pending)} onClick={()=>reopenSaved(plan)}>Открыть сохранённый план № {plan.blueprint.blueprint_id.slice(-8)}</button>
+        </article>)}
+      </section>}
       {blueprint?.blueprint ? (
         <article className="dbm-card dbm-build-card">
           <p className="eyebrow">Build</p>
           <h4>{blueprint.blueprint.goal}</h4>
           <p>Стартовый режим: <strong>{blueprint.blueprint.initial_stage}</strong>. Blueprint не является исполняемым действием и сам не повышает автономность.</p>
           <div className="dbm-actions">
-            <button type="button" className="secondary" disabled={!onRunBlueprintDecision || Boolean(decisionResult) || Boolean(busy) || Boolean(pending)} onClick={sendGoal}>
+            <button type="button" className="secondary" disabled={!onRunBlueprintDecision || Boolean(decisionResult) || historicalDecision!==false || Boolean(busy) || Boolean(pending)} onClick={sendGoal}>
               {busy === "decision" ? "Передаём…" : "Передать цель в DecisionCore"}
             </button>
             {canPrepareAction ? <button type="button" disabled={Boolean(busy) || Boolean(pending)} onClick={prepareAction}>{busy === "action" ? "Передаём…" : "В Центр действий"}</button> : null}
-            <button type="button" className="ghost" disabled={!decisionResult || Boolean(busy) || Boolean(pending)} onClick={measure}>
+            <button type="button" className="ghost" disabled={(!decisionResult && historicalDecision!==true) || Boolean(busy) || Boolean(pending)} onClick={measure}>
               {busy === "measure" ? "Проверяем доказательства…" : "Проверить результат"}
             </button>
           </div>

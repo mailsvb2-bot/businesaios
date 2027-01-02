@@ -256,7 +256,7 @@ async function exerciseSale(page, info, finalApproval, phase) {
     if (req.headers()["x-api-key"] === owner.owner_session.api_key) capturedAuthorization++;
     const path = new URL(req.url()).pathname;
     if (path.endsWith("/services") && req.method() === "GET")
-      return json(route, {tenant_id: owner.tenant_id, business_id: owner.business_id, booking_time_zone: "Europe/Moscow", offers_total: 2, slots_total: 0, booked_total: 0, slots: [],
+      return json(route, {tenant_id: owner.tenant_id, business_id: owner.business_id, booking_time_zone: "Europe/Moscow", offer_page:0, slot_page:0, view_revision:"b".repeat(64), offers_total: 2, slots_total: 0, booked_total: 0, slots: [],
         offerings: [{id: "fixture-offering", title: "Универсальное предложение", format: "individual", quote: {offering_id: "fixture-offering", offer_id: "fixture-offering", catalog_id: "business_admin@v1", title: "Универсальное предложение", amount_minor: 150000, currency: "RUB", fingerprint: "a".repeat(64)}},
           {id:"blocked-offering",title:"Архивное направление",format:"individual",quote:null,quote_unavailable_reason:"commercial_scope_offering_unavailable"}]});
     if (path.endsWith("/qualification-experiments") && req.method() === "GET")

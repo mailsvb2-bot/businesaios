@@ -26,30 +26,27 @@ def ai_budget_overview(event_store: Any, *, tenant_id: str, caps: Any = None, no
     from core.telemetry.trace_utils import day_key_utc
 
     caps = caps if caps is not None else BudgetCaps()
-    tenant = str(tenant_id)
     budget = EventStoreDailyTokenBudget(event_store=event_store, caps=caps)
-    periods = caps.periods() if callable(getattr(caps, 'periods', None)) else (('day', caps.tenant_tokens_per_day, caps.user_tokens_per_day),)
+    tenant, now = str(tenant_id), now_ms if now_ms is not None else int(time.time() * 1000)
+    day = day_key_utc(now)
     out: dict[str, Any] = {'tenant_id': tenant, 'scope': 'tenant', 'unit': 'tokens', 'periods': [], 'available': True,
-                           'period_caps_supported': callable(getattr(caps, 'periods', None))}
-    reserved = 0
+                           'period_caps_supported': True}
     try:
-        # Main's budget owner keeps multi-period holds in llm:pending:v2 and day-only holds in llm:pending:v1:<day>.
-        pending = dict((event_store.get_setting(tenant_id=tenant, key=f'llm:pending:v1:{day_key_utc()}') or {}).get('pending') or {})
-        pending.update((event_store.get_setting(tenant_id=tenant, key='llm:pending:v2') or {}).get('pending') or {})
-        reserved = sum(max(0, int(row.get('tokens') or 0)) for row in pending.values() if isinstance(row, dict))
+        holds = budget.pending_by_period(tenant_id=tenant, user_id='', day=day)
     except Exception:  # noqa: BLE001 - an unreadable pending set is shown, never guessed
-        out['available'] = False
-    out['reserved_tokens'] = reserved
-    for period, tenant_cap, user_cap in periods:
+        holds, out['available'] = {}, False
+    out['reserved_tokens'] = holds.get('day', (None, None))[0]
+    for period, tenant_cap, user_cap in caps.periods():
+        reserved = holds.get(period, (None, None))[0]
         try:
-            spent = budget._sum(tenant_id=tenant, user_id='', period=period)[0]
+            spent = budget._sum(tenant_id=tenant, user_id='', period=period, day=day)[0]
         except Exception:  # noqa: BLE001 - corrupt/unavailable spend: show "unknown", fail closed in the owner
             spent, out['available'] = None, False
-        remaining = None if spent is None else max(0, int(tenant_cap) - int(spent) - reserved)
-        out['periods'].append({'period': period, 'tenant_cap': int(tenant_cap), 'user_cap': int(user_cap), 'spent_tokens': spent,
-                               'remaining_tokens': remaining,
-                               'used_pct': None if spent is None or not tenant_cap else round(100.0 * (spent + reserved) / tenant_cap, 1)})
-    start, end = _utc_day_bounds_ms(now_ms if now_ms is not None else int(time.time() * 1000))
+        remaining = None if spent is None or reserved is None else max(0, tenant_cap - spent - reserved)
+        out['periods'].append({'period': period, 'tenant_cap': tenant_cap, 'user_cap': user_cap, 'spent_tokens': spent,
+                               'reserved_tokens': reserved, 'remaining_tokens': remaining,
+                               'used_pct': None if remaining is None or not tenant_cap else round(100.0 * (spent + reserved) / tenant_cap, 1)})
+    start, end = _utc_day_bounds_ms(now)
     errors = {name: 0 for name in _LLM_ERROR_TYPES}
     last: list[dict] = []
     users: dict[str, int] = {}

@@ -125,6 +125,16 @@ class EventStoreDailyTokenBudget:
             tenant, user = tenant + fact[2][2], user + (fact[2][2] if fact[0] == str(user_id) else 0)
         return tenant, user
 
+    def pending_by_period(self, *, tenant_id: str, user_id: str, day: str) -> dict[str, tuple[int, int]]:
+        """Read the same unresolved claims as advisory admission, without CAS or reconciliation."""
+        state = self._es.get_setting(tenant_id=str(tenant_id), key="llm:pending:v2") if len(self._caps.periods()) > 1 else None
+        if not isinstance(state, dict | type(None)) or not isinstance((state or {}).get("pending", {}), dict):
+            raise RuntimeError("LLM_BUDGET_CORRUPT_RESERVATION")
+        revision = (state or {}).get("revision", 0)
+        if type(revision) is not int or revision < 0:
+            raise RuntimeError("LLM_BUDGET_CORRUPT_RESERVATION")
+        return self._pending_across_periods(tenant_id=tenant_id, user_id=user_id, day=day, pending=(state or {}).get("pending", {}))
+
     def can_spend(self, *, tenant_id: str, user_id: str, tokens: int) -> bool:
         """Advisory only: the CAS reservation remains authoritative."""
         if type(tokens) is not int or tokens <= 0:
@@ -132,15 +142,7 @@ class EventStoreDailyTokenBudget:
         day, periods = self._day(), self._caps.periods()
         spent = {p: self._sum(tenant_id=tenant_id, user_id=user_id, period=p, day=day) for p, _, _ in periods}
         try:
-            state = self._es.get_setting(tenant_id=str(tenant_id), key="llm:pending:v2") if len(periods) > 1 else None
-            if not isinstance(state, dict | type(None)) or not isinstance((state or {}).get("pending", {}), dict):
-                return False
-            revision = (state or {}).get("revision", 0)
-            if type(revision) is not int or revision < 0:
-                return False
-            holds = self._pending_across_periods(
-                tenant_id=tenant_id, user_id=user_id, day=day, pending=(state or {}).get("pending", {}),
-            )
+            holds = self.pending_by_period(tenant_id=tenant_id, user_id=user_id, day=day)
             return all(spent[p][i] + holds[p][i] + tokens <= limit for p, t, u in periods
                        for i, limit in enumerate((t, u)))
         except RuntimeError as exc:

@@ -104,18 +104,25 @@ function ScopedServiceOperationsWorkspace({apiBase, apiKey, tenantId,businessId,
   const canWrite=!!postJson&&!!snapshot?.action&&!busy&&!attempt;
   const validDuration=value=>/^\d+$/.test(value)&&Number(value)>=5&&Number(value)<=480;
   const execute=async(pending)=>{
-    if(locked.current||!live.current||!snapshot?.action||snapshot.action.actor_id!==pending.actor)return;
+    // A verified command receipt is different from a lost ACK. A readback
+    // failure after a known receipt can only repeat the signed exact GET.
+    if(locked.current||!live.current||(!pending.receipt&&(!postJson||!snapshot?.action||snapshot.action.actor_id!==pending.actor)))return;
     locked.current=true;setAttempt(pending);setBusy(true);setNotice("Сверяем команду с каноническим расписанием…");
+    let receipt=pending.receipt;
     try{
-      const answer=await postJson(apiBase.replace(/\/$/,"")+"/actions/execute",pending.body,{...headers,"X-Action-ID":pending.key,"X-Idempotency-Key":pending.key});
+      if(!receipt){
+        const answer=await postJson(apiBase.replace(/\/$/,"")+"/actions/execute",pending.body,{...headers,"X-Action-ID":pending.key,"X-Idempotency-Key":pending.key});
+        if(!live.current)return;
+        const verified=validReceipt(answer,pending.op,pending.fields,pending.zone);
+        if(!verified)throw Error("receipt_unverified");
+        receipt=Object.freeze({...verified});
+        setAttempt({...pending,receipt});
+      }
+      const fresh=await getJson(pageUrl(0,0,receipt.id),headers);
       if(!live.current)return;
-      const slot=validReceipt(answer,pending.op,pending.fields,pending.zone);
-      if(!slot)throw Error("receipt_unverified");
-      const fresh=await getJson(pageUrl(0,0,slot.id),headers);
-      if(!live.current)return;
-      if(!validBookingView(fresh,tenantId,businessId,0,0)||fresh.action?.actor_id!==pending.actor||!sameSlot(slot,fresh.slot_readback))throw Error("readback_unverified");
+      if(!validBookingView(fresh,tenantId,businessId,0,0)||fresh.action?.actor_id!==pending.actor||!sameSlot(receipt,fresh.slot_readback))throw Error("readback_unverified");
       setAttempt(null);setNotice("Изменение свободного времени подтверждено и сверено с расписанием.");
-    }catch{if(live.current)setNotice("Ответ или актуальное состояние не подтверждены. Повтор исходной команды использует прежний ключ; новая команда не была создана.");}
+    }catch{if(live.current)setNotice(receipt?"Команда подтверждена сервером. Актуальное расписание ещё не сверено; повторим только проверку записи.":"Ответ или актуальное состояние не подтверждены. Повтор исходной команды использует прежний ключ; новая команда не была создана.");}
     finally{locked.current=false;if(live.current){setBusy(false);refreshFirst();}}
   };
   const submit=async(op,fields,confirmation)=>{
@@ -170,9 +177,9 @@ function ScopedServiceOperationsWorkspace({apiBase, apiKey, tenantId,businessId,
         <p>Занятые записи и время с историей записи клиента здесь не меняются: согласование выполняется отдельно. Деньги и уведомления не затрагиваются.</p>
       </section>:null}
     </>}
-    {attempt?<section aria-label="Сверка предыдущей команды"><p>Предыдущая команда ещё не подтверждена; отправить новую команду можно только по отдельному решению.</p>
-      <button type="button" disabled={busy||!snapshot?.action||snapshot.action.actor_id!==attempt.actor} onClick={()=>void execute(attempt)}>Повторить исходную команду</button>
-      <button type="button" disabled={busy} onClick={()=>{if(window.confirm("Подтверждение предыдущей команды неизвестно. Не повторять её и явно выбрать новые данные?")){setAttempt(null);refreshFirst();setNotice("Предыдущая команда не подтверждена. Сначала проверьте расписание.");}}}>Не повторять прежнюю команду</button>
+    {attempt?<section aria-label="Сверка предыдущей команды"><p>{attempt.receipt?"Сервер подтвердил команду; осталось проверить актуальное состояние записи. Команда не будет отправлена повторно.":"Предыдущая команда ещё не подтверждена; отправить новую команду можно только по отдельному решению."}</p>
+      <button type="button" disabled={busy||(!attempt.receipt&&(!snapshot?.action||snapshot.action.actor_id!==attempt.actor))} onClick={()=>void execute(attempt)}>{attempt.receipt?"Сверить подтверждённую команду":"Повторить исходную команду"}</button>
+      <button type="button" disabled={busy} onClick={()=>{if(window.confirm(attempt.receipt?"Команда подтверждена, но актуальная запись не сверена. Прекратить сверку и явно проверить расписание?":"Подтверждение предыдущей команды неизвестно. Не повторять её и явно выбрать новые данные?")){setAttempt(null);refreshFirst();setNotice(attempt.receipt?"Команда подтверждена. Актуальное расписание ещё не сверено. Сначала обновите его.":"Предыдущая команда не подтверждена. Сначала проверьте расписание.");}}}>{attempt.receipt?"Перейти к актуальному расписанию":"Не повторять прежнюю команду"}</button>
     </section>:null}
     {notice?<p role="status">{notice}</p>:null}
     <details><summary>Как добавить предложение и работать с расписанием в боте</summary>

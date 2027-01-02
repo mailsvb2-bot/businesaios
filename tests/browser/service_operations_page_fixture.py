@@ -1,10 +1,11 @@
-"""Synthetic signed SQLite full-boot service operations fixture; no live data."""
+"""Synthetic signed isolated full-boot service operations fixture; no live data."""
 from __future__ import annotations
 
 import os
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlparse
 
 import uvicorn
 from fastapi.responses import FileResponse, HTMLResponse
@@ -22,10 +23,20 @@ def main():
     port = int(sys.argv[2])
     if (not runtime.name.startswith("businessaios-service-page-proof-")
             or Path(os.environ.get("DATA_DIR", "")).resolve() != runtime / "data"
-            or os.environ.get("STORAGE_BACKEND") != "sqlite" or os.environ.get("RUN_MODE") != "demo"
+            or os.environ.get("RUN_MODE") != "demo"
             or os.environ.get("BUSINESAIOS_ALLOW_NETWORK") != "0" or not (runtime / "bundle.js").is_file()):
         raise RuntimeError("isolated_loopback_service_fixture_required")
-    surface = build_platform_boot_surface(); store = surface.dependency_container.canonical_business_event_store()
+    backend = os.environ.get("STORAGE_BACKEND")
+    if backend == "postgres":
+        dsn = urlparse(os.environ.get("POSTGRES_DSN", ""))
+        if (dsn.hostname, dsn.username) != ("127.0.0.1", "bai_service") or dsn.path not in ("/bai_service_proof", "/bai_service_proof_mobile"):
+            raise RuntimeError("isolated_loopback_postgres_fixture_required")
+    elif backend != "sqlite":
+        raise RuntimeError("isolated_service_storage_required")
+    surface = build_platform_boot_surface()
+    store = surface.dependency_container.canonical_business_event_store()
+    if type(store).__name__ != ("PostgresEventStore" if backend == "postgres" else "SqliteEventStore"):
+        raise RuntimeError("unexpected_service_fixture_store")
     app = surface.http_app
     tenant, business, actor = "tenant-a", "business-a", "owner"
     registry = OrganizationRegistry(event_store=store,idempotency_store=SQLiteIdempotencyStore(runtime / "data" / "claims.sqlite"))
@@ -69,4 +80,5 @@ def main():
     uvicorn.run(app,host="127.0.0.1",port=port,log_level="warning",ssl_certfile=str(runtime / "cert.pem"),ssl_keyfile=str(runtime / "key.pem"))
 
 
-if __name__ == "__main__": main()
+if __name__ == "__main__":
+    main()

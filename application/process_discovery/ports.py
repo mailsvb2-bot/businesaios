@@ -22,11 +22,15 @@ class ProcessEvidenceRecorder(Protocol):
 
 
 class ProcessDecisionBindingStore(Protocol):
+    def bound_blueprints(self, *, tenant_id: str, business_id: str) -> set[tuple[str, str]]: ...
+
     def record_decision_result(self, *, tenant_id: str, business_id: str, blueprint: AgentBlueprint, result: dict) -> dict: ...
 
 
 class BlueprintLedger(Protocol):
     def save(self, *, blueprint: AgentBlueprint, baseline: ProcessBaseline) -> None: ...
+
+    def history(self, *, tenant_id: str, business_id: str) -> Sequence[tuple[AgentBlueprint, ProcessBaseline]]: ...
 
     def get(
         self,

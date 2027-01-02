@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from urllib.parse import urlparse
 
 import uvicorn
 from fastapi.responses import FileResponse, HTMLResponse
@@ -14,9 +15,14 @@ from tests.api.test_owner_cost_statement_journey import build_cost_proof_fixture
 
 def main():
     runtime = Path(sys.argv[1]).resolve()
+    backend = os.environ.get("STORAGE_BACKEND")
+    if backend == "postgres":
+        dsn = urlparse(os.environ.get("POSTGRES_DSN", ""))
+        if (dsn.hostname, dsn.username, dsn.path) != ("127.0.0.1", "bai_stage37", "/bai_stage37_proof"):
+            raise RuntimeError("isolated_loopback_postgres_required")
     if (not runtime.name.startswith("businessaios-owner-cost-proof-") or
             Path(os.environ.get("DATA_DIR", "")).resolve() != runtime / "data" or
-            os.environ.get("STORAGE_BACKEND") != "sqlite" or not (runtime / "bundle.js").is_file()):
+            backend not in {"sqlite", "postgres"} or not (runtime / "bundle.js").is_file()):
         raise RuntimeError("isolated_loopback_dbm_fixture_required")
     fixture = build_cost_proof_fixture()
     app = fixture.surface.http_app

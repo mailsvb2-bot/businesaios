@@ -59,7 +59,7 @@
       "title": "support console rejects owner credentials and processes bounded cases without key persistence",
       "file": "support-operator-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "b4a134166583e33787ba3ad2695dfc0bdf3cc851cdd687a69cd13b9591710258"
+      "source_sha256": "b5110105112fe6a6aa784bb5d1dad20ab94ce59b3ead6ad7ce09fda5ff6d851e"
     },
     {
       "id": "program_publication_owner_journey",
@@ -73,49 +73,49 @@
       "title": "owner validates commercial evidence and creates, cancels and replaces a confirmed experiment draft",
       "file": "commercial-sale-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "371d8ecaf53391d3e15b35d0922dc30ca4e5901cba36bc5fb995566271c7b791"
+      "source_sha256": "85c602b4b2f580f9e318dbf6abbba662e7b2fb7f72d1e726737bf2391f9f6054"
     },
     {
       "id": "commercial_qualification_draft_ambiguous",
       "title": "owner recovers ambiguous experiment save and cancellation without duplicate execution",
       "file": "commercial-sale-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "371d8ecaf53391d3e15b35d0922dc30ca4e5901cba36bc5fb995566271c7b791"
+      "source_sha256": "85c602b4b2f580f9e318dbf6abbba662e7b2fb7f72d1e726737bf2391f9f6054"
     },
     {
       "id": "commercial_crm_followup_rejected",
       "title": "owner reconciles rejected CRM follow-up before preparing a distinct request",
       "file": "commercial-sale-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "371d8ecaf53391d3e15b35d0922dc30ca4e5901cba36bc5fb995566271c7b791"
+      "source_sha256": "85c602b4b2f580f9e318dbf6abbba662e7b2fb7f72d1e726737bf2391f9f6054"
     },
     {
       "id": "commercial_crm_followup_delivered",
       "title": "owner reconciles provider-confirmed CRM follow-up without claiming recipient delivery",
       "file": "commercial-sale-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "371d8ecaf53391d3e15b35d0922dc30ca4e5901cba36bc5fb995566271c7b791"
+      "source_sha256": "85c602b4b2f580f9e318dbf6abbba662e7b2fb7f72d1e726737bf2391f9f6054"
     },
     {
       "id": "commercial_order_psp_recovery",
       "title": "owner quotes, creates and recovers a canonical sale through PSP and refund without inventing revenue",
       "file": "commercial-sale-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "371d8ecaf53391d3e15b35d0922dc30ca4e5901cba36bc5fb995566271c7b791"
+      "source_sha256": "85c602b4b2f580f9e318dbf6abbba662e7b2fb7f72d1e726737bf2391f9f6054"
     },
     {
       "id": "commercial_currency_reconciliation",
       "title": "owner reconciles separately scoped currency evidence without stale profit claims",
       "file": "commercial-sale-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "371d8ecaf53391d3e15b35d0922dc30ca4e5901cba36bc5fb995566271c7b791"
+      "source_sha256": "85c602b4b2f580f9e318dbf6abbba662e7b2fb7f72d1e726737bf2391f9f6054"
     },
     {
       "id": "mature_growth_review_completion",
       "title": "owner does not repeat growth review actions omitted from bounded history",
       "file": "commercial-sale-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "371d8ecaf53391d3e15b35d0922dc30ca4e5901cba36bc5fb995566271c7b791"
+      "source_sha256": "85c602b4b2f580f9e318dbf6abbba662e7b2fb7f72d1e726737bf2391f9f6054"
     },
     {
       "id": "platform_directory_access_review",
@@ -129,7 +129,7 @@
       "title": "owner recovers an existing lesson approval without browser-local IDs or a duplicate send",
       "file": "program-lesson-recovery.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "b67afcacae301fe77d652421ed3b50836bd9f7b4850f240ebd6763d8ae69fdc8"
+      "source_sha256": "565739f5841bbe98ffacd388af2c4f9131d7952b581de7021d7814b43ada9914"
     },
     {
       "id": "owner_publication_calendar",
@@ -178,7 +178,7 @@
       "title": "owner reviews exact messenger draft without silently substituting another recipient",
       "file": "decision-draft-messenger-journey.spec.js",
       "proof_mode": "source_locked_execution",
-      "source_sha256": "483c7829f5906ca8f510dca814c851fb8e61e88478dc05d4e45c536b80dc434d"
+      "source_sha256": "eb7fce97bb603d77cec370661e60f684f1cf27068550b306619fd39493ccf036"
     }
   ]
 }

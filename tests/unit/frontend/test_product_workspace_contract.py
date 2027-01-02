@@ -399,7 +399,11 @@ def test_owner_bootstrap_coalesces_only_same_scope_pending_initial_gets_and_keep
     refresh_first = services.split('const refreshFirst=', 1)[1].split('useEffect', 1)[0]
     change_page = services.split('const changePage=', 1)[1].split('const pagination=', 1)[0]
     assert 'setRevision(n=>n+1)' in refresh_first and 'setRevision(n=>n+1)' in change_page
-    assert 'await getJson(pageUrl(0,0,slot.id),headers)' in services
+    assert 'await getJson(pageUrl(0,0,receipt.id),headers)' in services
+    execute = services.split('const execute=async(pending)=>', 1)[1].split('const submit=async', 1)[0]
+    assert 'let receipt=pending.receipt;' in execute and 'if(!receipt){' in execute
+    assert execute.index('setAttempt({...pending,receipt})') < execute.index('await getJson(pageUrl(0,0,receipt.id),headers)')
+    assert 'fresh.action?.actor_id!==pending.actor' in execute and 'sameSlot(receipt,fresh.slot_readback)' in execute
     assert '(initial === true ? initialGetJson : getJson)(url, headers)' in control
     assert 'reload(true);' in control and 'await reload();' in control
     assert '(initial === true ? initialOwnerRead : getJson)(analyticsUrl, authHeaders)' in app

@@ -82,6 +82,26 @@ def test_blueprint_ledger_roundtrips_without_creating_a_second_store() -> None:
     ledger.save(blueprint=blueprint, baseline=opportunity.baseline)
 
 
+def test_saved_blueprints_survive_fresh_evidence_and_binding_scope() -> None:
+    store = InMemoryEventStore()
+    evidence, opportunity, blueprint = _built(store)
+    ledger = CanonicalBlueprintLedger(store)
+    ledger.save(blueprint=blueprint, baseline=opportunity.baseline)
+    source = CanonicalProcessMeasurementSource(store, evidence)
+    source.record_decision_result(tenant_id="t1", business_id="b1", blueprint=blueprint, result={"run_id": "bound-run"})
+    evidence.record_owner_observation(tenant_id="t1", business_id="b1", user_id="owner-1", payload=_owner_payload(day=9))
+    service = DiscoverBuildMeasureService(DiscoveryPolicy(min_observations=5, min_window_days=5, min_confidence=0.2))
+    fresh = service.discover(evidence.load_process_observations(tenant_id="t1", business_id="b1")).opportunities[0]
+    newer = service.build(fresh, BuildRequest(owner_goal=blueprint.owner_goal))
+    ledger.save(blueprint=newer, baseline=fresh.baseline)
+    assert newer.blueprint_id != blueprint.blueprint_id
+    assert ledger.history(tenant_id="t1", business_id="b1") == ((newer, fresh.baseline), (blueprint, opportunity.baseline))
+    assert ledger.history(tenant_id="t1", business_id="other") == ()
+    assert source.bound_blueprints(tenant_id="t1", business_id="b1") == {(blueprint.blueprint_id, blueprint.baseline_fingerprint)}
+    assert source.bound_blueprints(tenant_id="t1", business_id="other") == set()
+    assert source.load_intervention_proof(tenant_id="t1", business_id="b1", blueprint=blueprint) is None
+
+
 def test_direct_verified_decision_step_becomes_intervention_proof() -> None:
     store = InMemoryEventStore()
     evidence, opportunity, blueprint = _built(store)

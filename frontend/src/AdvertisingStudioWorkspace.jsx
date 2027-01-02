@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
+import { confirmedAdvertisingLibrary } from "./advertisingLibraryEvidence.js";
 
 const empty = {
   campaign_id: "", headline: "", description: "", brand_context: "",
@@ -13,38 +14,52 @@ const TRIAL_STATUS = {
   invalid_evidence: "Данные теста некорректны",
 };
 
-export function AdvertisingStudioWorkspace({ apiBase, apiKey, postJson, getJson }) {
+export function AdvertisingStudioWorkspace({ apiBase, apiKey, tenantId, businessId, postJson, getJson }) {
   const [library, setLibrary] = useState(null);
   const scope = useRef(0);
-  useLayoutEffect(() => { scope.current++; setLibrary(null); setDrafts([]); setBrief(empty); setSceneStatus(""); setError(""); setDownloading(false); setBusy(false); return () => { scope.current++; }; }, [apiBase, apiKey]);
-  const [downloading, setDownloading] = useState(false);
-  const download = async (item) => {
-    if (!apiKey || busy || downloading) return;
-    setError(""); setDownloading(true); const current = scope.current;
+  const briefRevision = useRef(0),libraryRequest=useRef(null),downloadRequest=useRef(null);
+  const [libraryLoading,setLibraryLoading]=useState(false),[downloading,setDownloading]=useState(false);
+  useLayoutEffect(() => {
+    scope.current++;libraryRequest.current=null;downloadRequest.current?.abort();downloadRequest.current=null;
+    setLibrary(null);setLibraryLoading(false);setDrafts([]);setBrief(empty);setSceneStatus("");setError("");setDownloading(false);setBusy(false);
+    return () => { scope.current++;libraryRequest.current=null;downloadRequest.current?.abort();downloadRequest.current=null; };
+  },[apiBase,apiKey,tenantId,businessId]);
+  const download = async item => {
+    if(!apiKey||busy||libraryRequest.current||downloadRequest.current||
+       !library?.owned_images.some(row=>row.receipt_id===item.receipt_id))return;
+    const controller=new AbortController(),current=scope.current;
+    downloadRequest.current=controller;setError("");setDownloading(true);
     try {
-      const response = await fetch(apiBase.replace(/\/$/, "") + "/business-workspace/commercial/advertising/creatives/library/" + encodeURIComponent(item.receipt_id) + "/download", {headers: {"X-API-Key": apiKey}, credentials: "include", cache: "no-store"});
-      const ext = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp"}[response.headers.get("content-type")];
-      if (!response.ok || !ext) throw new Error("Файл пока недоступен");
-      const blob = await response.blob();
-      if (!blob.size || blob.size > 10000000) throw new Error("Некорректный файл");
-      if (current !== scope.current) return;
-      const url = URL.createObjectURL(blob), a = document.createElement("a");
-      a.href = url; a.download = "creative-" + item.receipt_id + "." + ext; a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (reason) { if (current === scope.current) setError("Не удалось скачать изображение: " + reason.message); }
-    finally { if (current === scope.current) setDownloading(false); }
-  };
-  const loadLibrary = async () => {
-    if (!CREATIVE_LIBRARY_ENABLED || !apiKey || !getJson || busy) return;
-    setError(""); const current = scope.current;
-    try {
-      const response = await getJson(apiBase.replace(/\/$/, "") + "/business-workspace/commercial/advertising/creatives/library", { "X-API-Key": apiKey });
-      if (response.spend_authorized !== false || !Array.isArray(response.visuals) || !Array.isArray(response.trials)) {
-        throw new Error("Сервер не подтвердил режим только чтения");
+      const response=await fetch(apiBase.replace(/\/$/,"")+"/business-workspace/commercial/advertising/creatives/library/"+encodeURIComponent(item.receipt_id)+"/download",
+        {headers:{"X-API-Key":apiKey},credentials:"include",cache:"no-store",redirect:"error",signal:controller.signal});
+      const ext={"image/png":"png","image/jpeg":"jpg","image/webp":"webp"}[response.headers.get("content-type")];
+      if(!response.ok||!ext){
+        if([401,403,404].includes(response.status)&&current===scope.current)setLibrary(null);
+        throw Error("Файл пока недоступен");
       }
-      if (current === scope.current) setLibrary(response);
-    } catch (reason) {
-      if (current === scope.current) setError("Не удалось загрузить библиотеку креативов: " + reason.message);
+      const blob=await response.blob();
+      if(!blob.size||blob.size>10000000)throw Error("Некорректный файл");
+      if(current!==scope.current||controller.signal.aborted||downloadRequest.current!==controller)return;
+      const url=URL.createObjectURL(blob),a=document.createElement("a");
+      try{a.href=url;a.download="creative-"+item.receipt_id+"."+ext;a.click();}
+      finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
+    }catch(reason){if(current===scope.current&&!controller.signal.aborted)setError("Не удалось скачать изображение: "+reason.message);}
+    finally{if(current===scope.current&&downloadRequest.current===controller){downloadRequest.current=null;setDownloading(false);}}
+  };
+  const loadLibrary=async()=>{
+    if(!CREATIVE_LIBRARY_ENABLED||!apiKey||!getJson||busy||libraryRequest.current||downloadRequest.current)return;
+    const request={},current=scope.current;
+    libraryRequest.current=request;setError("");setLibrary(null);setLibraryLoading(true);
+    try{
+      const response=await getJson(apiBase.replace(/\/$/,"")+"/business-workspace/commercial/advertising/creatives/library",{"X-API-Key":apiKey});
+      if(current!==scope.current||libraryRequest.current!==request)return;
+      const confirmed=confirmedAdvertisingLibrary(response,tenantId,businessId);
+      if(!confirmed)throw Error("Сервер не подтвердил библиотеку вашего бизнеса");
+      setLibrary(confirmed);
+    }catch(reason){
+      if(current===scope.current&&libraryRequest.current===request)setError("Не удалось загрузить библиотеку креативов: "+reason.message);
+    }finally{
+      if(current===scope.current&&libraryRequest.current===request){libraryRequest.current=null;setLibraryLoading(false);}
     }
   };
   const [brief, setBrief] = useState(empty);
@@ -53,6 +68,7 @@ export function AdvertisingStudioWorkspace({ apiBase, apiKey, postJson, getJson 
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const change = (field) => (event) => {
+    ++briefRevision.current;
     setBrief((current) => ({ ...current, [field]: event.target.value }));
     setDrafts([]);
     setSceneStatus("");
@@ -61,7 +77,7 @@ export function AdvertisingStudioWorkspace({ apiBase, apiKey, postJson, getJson 
   const prepare = async (event) => {
     event.preventDefault();
     if (!apiKey || busy) return;
-    const current = scope.current; setBusy(true);
+    const current = scope.current, revision = briefRevision.current; setBusy(true);
     setError("");
     setDrafts([]); setSceneStatus("");
     try {
@@ -69,13 +85,19 @@ export function AdvertisingStudioWorkspace({ apiBase, apiKey, postJson, getJson 
         apiBase.replace(/\/$/, "") + "/business-workspace/commercial/advertising/creatives/prepare",
         {...brief, use_ai: false}, { "X-API-Key": apiKey },
       );
-      if (response.draft_only !== true || response.generation_submitted !== false ||
-          response.spend_authorized !== false || !Array.isArray(response.creatives)) {
+      if (current !== scope.current || revision !== briefRevision.current) return;
+      if (response.tenant_id !== tenantId || response.business_id !== businessId ||
+          response.draft_only !== true || response.generation_submitted !== false ||
+          response.campaign_launched !== false || response.spend_authorized !== false ||
+          !Array.isArray(response.creatives) || !response.creatives.length ||
+          response.creatives.some(item => item.tenant_id !== tenantId || item.business_id !== businessId ||
+            item.campaign_id !== brief.campaign_id.trim().replace(/\s+/g, " ") || item.kind !== brief.kind ||
+            item.generation_status !== "draft" || item.publication_status !== "not_authorized" || item.spend_authorized !== false)) {
         throw new Error("Сервер не подтвердил безопасный режим подготовки");
       }
-      if (current === scope.current) { setDrafts(response.creatives); setSceneStatus(response.ai_scene_status || ""); }
+      setDrafts(response.creatives); setSceneStatus(response.ai_scene_status || "");
     } catch (reason) {
-      if (current === scope.current) setError("Не удалось подготовить варианты рекламы: " + reason.message);
+      if (current === scope.current && revision === briefRevision.current) setError("Не удалось подготовить варианты рекламы: " + reason.message);
     } finally {
       if (current === scope.current) setBusy(false);
     }
@@ -106,11 +128,12 @@ export function AdvertisingStudioWorkspace({ apiBase, apiKey, postJson, getJson 
       </div> : null}
       {CREATIVE_LIBRARY_ENABLED ? <div className="creative-library">
         <h3>Библиотека креативов</h3>
-        <button type="button" className="ghost" disabled={!apiKey || busy} onClick={loadLibrary}>Показать библиотеку</button>
+        <button type="button" className="ghost" disabled={!apiKey || busy || libraryLoading || downloading} onClick={loadLibrary}>Показать библиотеку</button>
+        {libraryLoading?<p role="status">Проверяем актуальную библиотеку…</p>:null}
         {library ? <>
           <p className="muted-text">Изображения для скачивания: {(library.owned_images || []).length}. Другие визуалы: {library.visuals.length}. Тесты креативов: {library.trials.length}. Тесты по данным владельца, не подтверждение рекламной площадки. Владелец сохраняет локальный план после проверки; бюджеты не меняются.</p>
           <ul>{library.visuals.map((item) => <li key={item.creative_key}>{item.title_key} · {item.style || "без стиля"} · {item.format || "формат не указан"}</li>)}</ul>
-          <ul>{(library.owned_images || []).map(item => <li key={item.receipt_id}>{item.title} <button type="button" disabled={downloading} onClick={() => download(item)}>Скачать файл</button></li>)}</ul>
+          <ul>{(library.owned_images || []).map(item => <li key={item.receipt_id}>{item.title} <button type="button" disabled={downloading || libraryLoading || busy} onClick={() => download(item)}>Скачать файл</button></li>)}</ul>
           <ul>{library.trials.map((trial) => <li key={trial.trial_id}>Тест {trial.trial_id.slice(0, 8)}: {TRIAL_STATUS[trial.status] || trial.status}
             {trial.winner_variant_id ? ` · гипотеза: ${trial.winner_variant_id}` : ""}{trial.applied_winner ? ` · локальный план: ${trial.applied_winner}` : ""}
             {trial.promotion_observation?.basis === "scoped_post_publication_promotion_contacts" &&

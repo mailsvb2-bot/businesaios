@@ -55,6 +55,9 @@ class Ledger:
     def save(self, *, blueprint: AgentBlueprint, baseline: ProcessBaseline) -> None:
         self.records[blueprint.blueprint_id] = (blueprint, baseline)
 
+    def history(self, *, tenant_id: str, business_id: str):
+        return tuple(record for record in self.records.values() if (record[0].tenant_id, record[0].business_id) == (tenant_id, business_id))
+
     def get(self, *, tenant_id: str, business_id: str, blueprint_id: str):
         record = self.records.get(blueprint_id)
         if not record:

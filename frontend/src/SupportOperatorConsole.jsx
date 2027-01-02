@@ -45,6 +45,9 @@ export function SupportOperatorConsole({ apiBase }) {
   const [historyError, setHistoryError] = useState(null);
   const historyEpoch = useRef(0);
   const pending = useRef(null);
+  const [pendingTransition, setPendingTransition] = useState(null);
+  const transitioning = useRef(false);
+  const [queueVerified, setQueueVerified] = useState(false);
   const epoch = useRef(0);
   const base = apiBase.replace(/\/$/, "") + "/platform-support";
 
@@ -122,6 +125,8 @@ export function SupportOperatorConsole({ apiBase }) {
     setHistoryBusy("");
     setHistoryError(null);
     pending.current = null;
+    transitioning.current = false;
+    setPendingTransition(null);setQueueVerified(false);
     setCredential("");
     setSession(null);
     setCases([]);
@@ -146,7 +151,7 @@ export function SupportOperatorConsole({ apiBase }) {
       const queue = await request(key, "/cases");
       if (generation !== epoch.current) return;
       if (!Array.isArray(queue.cases)) throw new Error("Некорректный ответ очереди.");
-      setCases(queue.cases);
+      setCases(queue.cases);setQueueVerified(true);
       setSession({ key, identity });
       setCredential("");
       setNotice("Доступ подтверждён для бизнеса " + identity.business_id + ".");
@@ -167,13 +172,13 @@ export function SupportOperatorConsole({ apiBase }) {
     setHistoryError(null);
     setDiagnosticState({});
     setDiagnosticReceipt({});
-    setBusy("refresh");
+    setBusy("refresh");setQueueVerified(false);
     setError("");
     try {
       const queue = await request(session.key, "/cases");
       if (generation !== epoch.current) return;
       if (!Array.isArray(queue.cases)) throw new Error("Некорректный ответ очереди.");
-      setCases(queue.cases);
+      setCases(queue.cases);setQueueVerified(true);
       setNotice("Очередь обновлена из " + PUBLIC_BRAND + ".");
     } catch (reason) {
       if (generation !== epoch.current) return;
@@ -279,56 +284,63 @@ export function SupportOperatorConsole({ apiBase }) {
     }
   };
 
-  const transition = async (item, action) => {
-    if (!session || busy) return;
+  const publishPending = value => { pending.current=value; setPendingTransition(value); };
+  const transition = async (item, action, replay = false) => {
+    if (!session || busy || transitioning.current) return;
+    if (!replay && (!queueVerified || pending.current)) return;
     const generation = epoch.current;
     const signature = [item.id, item.revision, action].join(":");
-    // The exact same operation after a lost HTTP response must keep its key.
-    if (!pending.current || pending.current.signature !== signature) {
-      pending.current = { signature, key: "support-op-" + crypto.randomUUID() };
-    }
-    setBusy(signature);
+    const frozen=replay?pending.current:Object.freeze({signature,key:"support-op-"+crypto.randomUUID(),
+      item:Object.freeze({id:item.id,revision:item.revision,summary:item.summary}),action});
+    if(!frozen||frozen.signature!==signature||frozen.conflict)return;
+    publishPending(frozen);transitioning.current=true;
+    setBusy(signature);setQueueVerified(false);
     setDiagnosticState((old) => ({ ...old, [item.id]: null }));
     setDiagnosticReceipt((old) => ({ ...old, [item.id]: null }));
-    setError("");
-    setNotice("");
+    setError("");setNotice("");
     try {
       const result = await request(session.key,
-        "/cases/" + encodeURIComponent(item.id) + "/" + action,
-        { expected_revision: item.revision, idempotency_key: pending.current.key });
+        "/cases/" + encodeURIComponent(frozen.item.id) + "/" + frozen.action,
+        { expected_revision: frozen.item.revision, idempotency_key: frozen.key });
       if (generation !== epoch.current) return;
-      if (result.id !== item.id || !Number.isInteger(result.revision) || result.revision <= item.revision) {
-        throw new Error("Сервер не подтвердил изменение. Повтор использует прежний ключ.");
+      const expectedStatus={claim:"claimed",release:"open",resolve:"resolved"}[frozen.action];
+      const expectedClaim=frozen.action==="release"?null:session.identity.operator_id;
+      if (result?.id !== frozen.item.id || result.tenant_id!==session.identity.tenant_id ||
+          result.business_id!==session.identity.business_id || result.status!==expectedStatus ||
+          result.revision!==frozen.item.revision+1 || result.claimed_by_operator_user_id!==expectedClaim) {
+        throw new Error("Сервер не подтвердил точную исходную операцию.");
       }
-      pending.current = null;
+      publishPending(null);
       historyEpoch.current += 1;
-      setHistory(null);
-      setLookupCase(null);
-      setHistoryBusy("");
-      setHistoryError(null);
-      setCases((existing) => existing.map((row) => row.id === result.id ? result : row));
+      setHistory(null);setLookupCase(null);setHistoryBusy("");setHistoryError(null);
+      setCases(existing => result.status==="resolved"?existing.filter(row=>row.id!==result.id):existing.map(row=>row.id===result.id?result:row));
       setNotice("Изменение подтверждено сервером. Обращение " + result.id + ".");
       try {
         const queue = await request(session.key, "/cases");
-        if (generation === epoch.current && Array.isArray(queue.cases)) setCases(queue.cases);
-      } catch {
-        if (generation === epoch.current) setNotice("Операция подтверждена. Общую очередь можно обновить позже.");
+        if (generation === epoch.current && Array.isArray(queue.cases)) {setCases(queue.cases);setQueueVerified(true);}
+      } catch (reason) {
+        if (generation !== epoch.current) return;
+        if(reason.httpStatus===401||reason.httpStatus===403){logout();setError("Доступ оператора отозван. Повторите вход.");}
+        else setNotice("Операция подтверждена. Общую очередь можно обновить позже.");
       }
     } catch (reason) {
       if (generation !== epoch.current) return;
       if (reason.httpStatus === 401 || reason.httpStatus === 403) {
-        logout();
-        setError("Доступ оператора отозван. Повторите вход.");
+        logout();setError("Доступ оператора отозван. Повторите вход.");
       } else if (reason.httpStatus === 409) {
-        // The client must not blindly retry a stale revision.
-        pending.current = null;
-        setError("Конфликт состояния. Обновите очередь перед новым действием: " + reason.message);
+        // A later canonical revision cannot acknowledge this exact action.
+        publishPending(Object.freeze({...frozen,conflict:true}));
+        setError("Конфликт состояния. Исходная операция не подтверждена; сверяйте историю перед новым действием.");
       } else {
         setError("Статус операции неизвестен: " + reason.message + ". Повтор того же действия сохранит прежний ключ.");
       }
     } finally {
-      if (generation === epoch.current) setBusy("");
+      if (generation === epoch.current) {transitioning.current=false;setBusy("");}
     }
+  };
+  const abandonTransition=()=>{
+    if(!pending.current||busy||transitioning.current||!window.confirm("Не повторять исходную операцию? Её результат остаётся неизвестным; проверьте историю."))return;
+    publishPending(null);setError("");setNotice("Исходная операция не подтверждена. Обновите очередь и проверьте историю перед новым действием.");setQueueVerified(false);
   };
 
   const diagnostics = async (item, action) => {
@@ -466,6 +478,12 @@ export function SupportOperatorConsole({ apiBase }) {
         ) : null}
         {error ? <p className="error-box inline-error" role="alert">{error}</p> : null}
         {notice ? <p role="status">{notice}</p> : null}
+        {pendingTransition && <section aria-label="Сверка исходного действия оператора">
+          <p>Обращение {pendingTransition.item.id} · {pendingTransition.item.summary} · исходная версия {pendingTransition.item.revision}</p>
+          <p>Только точный повтор исходной операции с прежним ключом. Обновление очереди не является подтверждением её результата.</p>
+          <button type="button" className="ghost" disabled={Boolean(busy)||!!pendingTransition.conflict} onClick={()=>void transition(pendingTransition.item,pendingTransition.action,true)}>Повторить исходное действие</button>
+          <button type="button" className="ghost" disabled={Boolean(busy)} onClick={abandonTransition}>Не повторять исходное действие</button>
+        </section>}
         {!cases.length ? <p className="muted-text">В очереди нет открытых обращений.</p> : (
           <ul>
             {cases.map((item) => {
@@ -509,14 +527,14 @@ export function SupportOperatorConsole({ apiBase }) {
                   ) : null}
                   <div className="panel-title-row">
                     {item.status === "open" ? (
-                      <button type="button" className="primary" disabled={Boolean(busy)}
+                      <button type="button" className="primary" disabled={Boolean(busy)||!queueVerified||!!pendingTransition}
                         onClick={() => transition(item, "claim")}>Взять в работу</button>
                     ) : null}
                     {mine ? (
                       <>
-                        <button type="button" className="ghost" disabled={Boolean(busy)}
+                        <button type="button" className="ghost" disabled={Boolean(busy)||!queueVerified||!!pendingTransition}
                           onClick={() => transition(item, "release")}>Освободить</button>
-                        <button type="button" className="primary" disabled={Boolean(busy)}
+                        <button type="button" className="primary" disabled={Boolean(busy)||!queueVerified||!!pendingTransition}
                           onClick={() => transition(item, "resolve")}>Закрыть обращение</button>
                       </>
                     ) : null}

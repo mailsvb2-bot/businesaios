@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { validProgramEnrollment, validProgramEnrollmentList } from "./programEnrollmentReadback.js";
 
 // P3-50: public brand is ClientPlatform (internal code, APIs, audit text and e-mail subject keep BusinessAIOS).
 const PUBLIC_BRAND = "ClientPlatform";
@@ -81,12 +82,17 @@ const LEARNER_PROGRESS = String(import.meta.env.VITE_BAI_PROGRAM_LEARNER_PROGRES
 
 export const PROVIDER_FOR_CHANNEL = Object.freeze({ telegram: "telegram_bot", vk: "vk_messaging", max: "max_messaging", email: "email_connector", whatsapp: "whatsapp_cloud", line: "line_messaging", viber: "viber_messaging", instagram: "instagram_messaging", messenger: "messenger_messaging" });
 
-function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProviders, suggestedApprovalIds, onPrepareLessonSend, onRefreshCustomers, getJson, postJson }) {
-  const activeCustomers = (customers || []).filter((customer) =>
+function ProgramEnrollmentForm({ program, url, apiKey, customers, customerListStatus, sendableProviders, suggestedApprovalIds, onPrepareLessonSend, onRefreshCustomers, getJson, postJson }) {
+  const activeCustomers = (customerListStatus === "ready" ? customers || [] : []).filter((customer) =>
     customer?.customer_id && customer?.status === "active"
   );
   const [customerId, setCustomerId] = useState("");
   const [enrollments, setEnrollments] = useState([]);
+  const [enrollmentsKnown, setEnrollmentsKnown] = useState(false);
+  const [enrollmentAttempt, setEnrollmentAttempt] = useState(null);
+  const [enrollmentNotice, setEnrollmentNotice] = useState("");
+  const enrollmentLock = useRef(false), mounted = useRef(false), verifiedRows = useRef(null);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [busy, setBusy] = useState(false);
   const [deliveryChoice, setDeliveryChoice] = useState({});
   const [approvalIds, setApprovalIds] = useState({});
@@ -104,7 +110,8 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
   const endpoint = url + "/" + encodeURIComponent(program.id) + "/enrollments";
   const headers = { "X-API-Key": apiKey };
 
-  const refreshProgress = () => {
+  const refreshProgress = (rows = null) => {
+    verifiedRows.current = Array.isArray(rows) ? rows : null;
     setReadingProgress(true); setProviderOutcomes({}); setCompletions({}); setContinuations({});
     setProgressRefresh((value) => value + 1);
   };
@@ -120,12 +127,15 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
     let active = true;
     setReadingProgress(true);
     setProviderOutcomes({}); setCompletions({}); setContinuations({}); setCompletionAction(null);
-    setEnrollments([]); setError("");
+    setEnrollmentsKnown(false); setError("");
     if (!apiKey) { setReadingProgress(false); return; }
-    getJson(endpoint, headers).then(async (result) => {
+    const confirmedRows = verifiedRows.current;
+    verifiedRows.current = null;
+    const read = confirmedRows === null ? getJson(endpoint, headers) : Promise.resolve({enrollments: confirmedRows});
+    read.then(async (result) => {
       if (!active) return;
       if (!Array.isArray(result?.enrollments)) throw new Error("Некорректный список зачислений.");
-      setEnrollments(result.enrollments);
+      setEnrollments(result.enrollments); setEnrollmentsKnown(true);
       // Each learner's evidence must be read successfully before enabling a new
       // lesson draft. A failed lookup cannot masquerade as an empty history.
       await Promise.all(result.enrollments.map(async (enrollment) => {
@@ -142,29 +152,55 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
     return () => { active = false; };
   }, [apiKey, endpoint, getJson, progressRefresh]);
 
+  const validEnrollment = (row, customer) => validProgramEnrollment(row, program, customer);
+  const alreadyEnrolled = id => enrollments.some(row => row.customer_id === id);
+
+  const readEnrollment = async attempt => {
+    // Canonical list readback is authoritative even when the enrollment POST
+    // committed but its response was lost. Never create a second command here.
+    try {
+      const result = await getJson(endpoint, headers);
+      if (!mounted.current) return;
+      const rows = result?.enrollments;
+      if (!validProgramEnrollmentList(rows, program)) throw Error("enrollment_readback_invalid");
+      const confirmed = rows.find(row => row.customer_id === attempt.customerId);
+      if (attempt.receiptId && confirmed?.id !== attempt.receiptId) throw Error("enrollment_receipt_unconfirmed");
+      setEnrollments(rows); setEnrollmentsKnown(true); setEnrollmentAttempt(null);
+      if (confirmed) {
+        setCustomerId("");
+        setEnrollmentNotice("Зачисление подтверждено по списку учеников. Материалы не отправлялись этой командой.");
+      } else {
+        setEnrollmentNotice("Подтверждённого зачисления пока нет. Можно проверить снова или повторить по вашему решению.");
+      }
+      refreshProgress(rows);
+    } catch {
+      if (mounted.current) {
+        setEnrollmentsKnown(false); setEnrollmentAttempt(attempt);
+        setError("Зачисление не удалось сверить. Сначала проверьте список без повторной записи.");
+      }
+    }
+  };
+
   const enroll = async (event) => {
     event.preventDefault();
-    if (program.access_mode === "paid" || busy || !apiKey || !customerId.trim() ||
-        !activeCustomers.some((customer) => customer.customer_id === customerId)) return;
-    setBusy(true);
-    setError("");
+    if (program.access_mode === "paid" || busy || enrollmentLock.current || enrollmentAttempt || !enrollmentsKnown || !apiKey || !customerId.trim() ||
+        alreadyEnrolled(customerId) || !activeCustomers.some((customer) => customer.customer_id === customerId)) return;
+    enrollmentLock.current = true;
+    setBusy(true); setError(""); setEnrollmentNotice("");
+    const attempt = { customerId: customerId.trim(), receiptId: null };
     try {
-      const receipt = await postJson(endpoint, { customer_id: customerId.trim() }, headers);
-      if (receipt?.program_id !== program.id ||
-          receipt?.customer_id !== customerId.trim() ||
-          receipt?.status !== "awaiting_delivery" || !Array.isArray(receipt?.progress) ||
-          receipt.progress.length !== program.lessons.length ||
-          receipt.progress.some((item) => item.status !== "pending")) {
-        throw new Error("Сервер не подтвердил зачисление в рамках программы.");
-      }
-      setEnrollments((existing) => [receipt, ...existing.filter((item) => item.id !== receipt.id)]);
-      setCustomerId("");
-      refreshProgress();
-    } catch (reason) {
-      setError("Зачисление не подтверждено: " + (reason.message || "ошибка сети"));
-    } finally {
-      setBusy(false);
-    }
+      try {
+        const receipt = await postJson(endpoint, { customer_id: attempt.customerId }, headers);
+        if (validEnrollment(receipt, attempt.customerId)) attempt.receiptId = receipt.id;
+      } catch { /* The write may have committed; canonical readback below. */ }
+      if (mounted.current) await readEnrollment(attempt);
+    } finally { enrollmentLock.current = false; if (mounted.current) setBusy(false); }
+  };
+  const recheckEnrollment = async () => {
+    if (!enrollmentAttempt || busy || enrollmentLock.current) return;
+    enrollmentLock.current = true; setBusy(true); setError(""); setEnrollmentNotice("");
+    try { await readEnrollment(enrollmentAttempt); }
+    finally { enrollmentLock.current = false; if (mounted.current) setBusy(false); }
   };
 
   const routesFor = (customerId) => {
@@ -266,31 +302,33 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
         <p className="muted-text">Ручное зачисление закрыто. Перед подготовкой урока для зачисленного ученика сервер повторно проверяет право доступа.</p>
       ) : <form onSubmit={enroll}>
         <label>Выберите существующего клиента
-          <select value={customerId}
+          <select value={customerId} disabled={busy || Boolean(enrollmentAttempt) || customerListStatus !== "ready"}
             onChange={(event) => setCustomerId(event.target.value)}>
             <option value="">Выберите клиента из вашего бизнеса</option>
             {activeCustomers.map((customer) => (
-              <option key={customer.customer_id} value={customer.customer_id}>
+              <option key={customer.customer_id} value={customer.customer_id} disabled={alreadyEnrolled(customer.customer_id)}>
                 {customer.display_name || customer.identities?.[0]?.display_name ||
-                  customer.identities?.[0]?.username || customer.customer_id}
+                  customer.identities?.[0]?.username || customer.customer_id}{alreadyEnrolled(customer.customer_id) ? " · зачислен" : ""}
               </option>
             ))}
           </select>
         </label>
-        <button type="button" className="ghost" disabled={busy || !apiKey}
+        <button type="button" className="ghost" disabled={busy || !apiKey || customerListStatus === "loading"}
           onClick={onRefreshCustomers}>Обновить список клиентов</button>
-        {!activeCustomers.length ? (
+        {customerListStatus !== "ready" ? <p role="status">{customerListStatus === "error" ? "Список клиентов не подтверждён." : "Запрашиваем список клиентов…"}</p> : !activeCustomers.length ? (
           <p className="muted-text">Активных клиентов пока нет. Они появятся после входящих событий
             из подключённых каналов; вымышленных клиентов не создаём.</p>
         ) : null}
-        <button type="submit" className="ghost" disabled={busy || !apiKey ||
+        <button type="submit" className="ghost" disabled={busy || !apiKey || !enrollmentsKnown || Boolean(enrollmentAttempt) || alreadyEnrolled(customerId) ||
           !activeCustomers.some((customer) => customer.customer_id === customerId)}>
           {busy ? "Зачисляем…" : "Зачислить без отправки материалов"}
         </button>
       </form>}
       {error ? <p role="alert">{error}</p> : null}
+      {enrollmentNotice ? <p role="status">{enrollmentNotice}</p> : null}
+      {enrollmentAttempt ? <button type="button" className="ghost" disabled={busy} onClick={recheckEnrollment}>Проверить зачисление</button> : null}
       {preparedNotice ? <p role="status" aria-label={"Подготовка материала · " + program.title}>{preparedNotice}</p> : null}
-      <button type="button" className="ghost" disabled={busy || readingProgress || !apiKey} onClick={refreshProgress}>Обновить прогресс учеников</button>
+      <button type="button" className="ghost" disabled={busy || readingProgress || !apiKey || Boolean(enrollmentAttempt)} onClick={refreshProgress}>Обновить прогресс учеников</button>
       {readingProgress ? <p role="status" aria-label={"Проверка прогресса учеников · " + program.title}>Проверяем актуальный прогресс…</p> : null}
       {enrollments.map((enrollment) => {
         const next = progressKnown(enrollment) ? continuations[enrollment.id] : null;
@@ -307,7 +345,7 @@ function ProgramEnrollmentForm({ program, url, apiKey, customers, sendableProvid
               {!channel ? <small>Подключите подтверждённый канал клиента.</small> : null}</> : <p>Прогресс противоречив. Обновите сведения перед отправкой.</p>}
         </div>;
       })}
-      <p className="muted-text">Зачислено: {enrollments.length}. Для отправки урока используйте Центр действий:
+      <p className="muted-text">{enrollmentsKnown ? `Зачислено: ${enrollments.length}.` : "Список зачислений пока не подтверждён."} Для отправки урока используйте Центр действий:
         подготовка не означает согласие владельца, принятие провайдером или доставку клиенту.</p>
       {LEARNER_PROGRESS && enrollments.length ? (
         <table className="learner-progress" aria-label="Ученики и прогресс">
@@ -435,7 +473,7 @@ export function ProgramPublicationWorkspace(props) {
   return <ScopedProgramPublicationWorkspace key={incarnation.current.generation} {...props} />;
 }
 
-function ScopedProgramPublicationWorkspace({ apiBase, apiKey, tenantId, businessId, getJson, initialGetJson = getJson, postJson, customers = [], sendableProviders = [], suggestedApprovalIds = {}, onPrepareLessonSend, onRefreshCustomers }) {
+function ScopedProgramPublicationWorkspace({ apiBase, apiKey, tenantId, businessId, getJson, initialGetJson = getJson, postJson, customers = [], customerListStatus = "idle", sendableProviders = [], suggestedApprovalIds = {}, onPrepareLessonSend, onRefreshCustomers }) {
   const [programs, setPrograms] = useState([]);
   const [drafts, setDrafts] = useState([]);
   const [editingDraft, setEditingDraft] = useState(null);
@@ -548,6 +586,27 @@ function ScopedProgramPublicationWorkspace({ apiBase, apiKey, tenantId, business
     }));
   };
 
+  // An existing draft has an exact canonical identifier. If the command
+  // response is lost, read its next revision rather than repeating a write.
+  // New programs have no known ID and retain their existing same-key retry.
+  const draftTransition = async (draft, body, expected) => {
+    const matches = (row) => row?.tenant_id === tenantId && row.business_id === businessId &&
+      row.id === draft.id && row.revision === draft.revision + 1 && row.status === expected.status &&
+      row.title === expected.title && (row.access_mode ?? "free") === expected.accessMode &&
+      matchesProgramContent(row.lessons, expected.lessons);
+    try {
+      const received = await postJson(draftUrl + "/" + encodeURIComponent(draft.id), body, headers);
+      if (!matches(received)) throw new Error("Сервер не подтвердил точную версию черновика.");
+      return received;
+    } catch (reason) {
+      const status = Number(reason?.httpStatus || 0);
+      if (!catalogMounted.current || catalogDenied.current || (status >= 400 && status < 500)) throw reason;
+      const current = await getJson(url + "/" + encodeURIComponent(draft.id), headers);
+      if (!matches(current)) throw reason;
+      return current;
+    }
+  };
+
   const publish = async (event) => {
     event.preventDefault();
     if (busy || catalogDenied.current) return;
@@ -575,10 +634,10 @@ function ScopedProgramPublicationWorkspace({ apiBase, apiKey, tenantId, business
     setNotice("");
     try {
       const published = editingDraft
-        ? await postJson(draftUrl + "/" + encodeURIComponent(editingDraft.id), {
+        ? await draftTransition(editingDraft, {
           action: "publish", expected_revision: editingDraft.revision,
           idempotency_key: pending.current.key,
-        }, headers)
+        }, { ...payload, accessMode, status: "active" })
         : await postJson(url, {
           ...payload, idempotency_key: pending.current.key,
         }, headers);
@@ -669,10 +728,10 @@ function ScopedProgramPublicationWorkspace({ apiBase, apiKey, tenantId, business
     setNotice("");
     try {
       const saved = editingDraft
-        ? await postJson(draftUrl + "/" + encodeURIComponent(editingDraft.id), {
+        ? await draftTransition(editingDraft, {
           action: "save", expected_revision: editingDraft.revision,
           ...payload, idempotency_key: draftPending.current.key,
-        }, headers)
+        }, { ...payload, accessMode, status: "draft" })
         : await postJson(draftUrl, {
           ...payload, access_mode: accessMode, idempotency_key: draftPending.current.key,
         }, headers);
@@ -708,10 +767,10 @@ function ScopedProgramPublicationWorkspace({ apiBase, apiKey, tenantId, business
     setBusy("archive");
     setError("");
     try {
-      const archived = await postJson(draftUrl + "/" + encodeURIComponent(draft.id), {
+      const archived = await draftTransition(draft, {
         action: "archive", expected_revision: draft.revision,
         idempotency_key: draftPending.current.key,
-      }, headers);
+      }, { title: draft.title, lessons: draft.lessons, accessMode: draft.access_mode ?? "free", status: "archived" });
       if (!catalogMounted.current || catalogDenied.current) return;
       if (archived?.id !== draft.id || archived?.status !== "archived") {
         throw new Error("Архивирование не подтверждено сервером.");
@@ -889,7 +948,7 @@ function ScopedProgramPublicationWorkspace({ apiBase, apiKey, tenantId, business
                 {lesson.materials?.length ? <ul className="lesson-material-list">{lesson.materials.map((material) => <li key={material.position}>{material.title} · {material.content_kind}{preview(material)}</li>)}</ul> : null}</li>
             ))}</ol>
             <ProgramEnrollmentForm key={item.id} program={item} url={url}
-              apiKey={apiKey} customers={customers} sendableProviders={sendableProviders}
+              apiKey={apiKey} customers={customers} customerListStatus={customerListStatus} sendableProviders={sendableProviders}
               suggestedApprovalIds={suggestedApprovalIds} onPrepareLessonSend={onPrepareLessonSend} onRefreshCustomers={onRefreshCustomers}
               getJson={getJson} postJson={postJson} />
           </li>
