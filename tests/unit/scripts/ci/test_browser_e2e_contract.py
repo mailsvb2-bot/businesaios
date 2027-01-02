@@ -29,7 +29,7 @@ SUPPORT_SPEC = "support-operator-journey.spec.js"
 SUPPORT_SOURCE_SHA = "b5110105112fe6a6aa784bb5d1dad20ab94ce59b3ead6ad7ce09fda5ff6d851e"
 PROGRAM_TITLE = "owner creates and publishes a multi-lesson program through the canonical catalog"
 PROGRAM_SPEC = "program-publication-journey.spec.js"
-PROGRAM_SOURCE_SHA = "7cb8dc79fcfe5a7dbbaaee5f961ce32c7976486eb3e224f0627b8b9167262575"
+PROGRAM_SOURCE_SHA = "91f1e52ca97c1e36ab0e44b0283e033e047c8818cc1d1dc9677f318f1b1c0485"
 COMMERCIAL_CASES = (
     ("commercial_qualification_draft_verified", "owner validates commercial evidence and creates, cancels and replaces a confirmed experiment draft", "rejected", "experiment"),
     ("commercial_qualification_draft_ambiguous", "owner recovers ambiguous experiment save and cancellation without duplicate execution", "delivered", "experiment"),
