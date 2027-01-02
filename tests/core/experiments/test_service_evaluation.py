@@ -88,6 +88,8 @@ def test_learning_review_reads_persisted_experiment_without_promotion():
     result = review.run(**args)
     assert result["status"] == "review_candidate"
     assert result["result_id"] and result["uplift"] > 0
+    assert (result["control_conversions"], result["control_exposures"]) == (200, 2000)
+    assert (result["treatment_conversions"], result["treatment_exposures"]) == (600, 2000)
     assert result["promotion_authorized"] is False
     assert review.run(**{**args, "policy_id": "foreign"})["status"] == "insufficient_evidence"
 
@@ -96,6 +98,28 @@ def test_learning_review_reads_persisted_experiment_without_promotion():
     assert review.run(**args, expected_evidence="0" * 64)["status"] == "stale_evidence"
 
     assert not is_promotion_allowed(PolicyUpdateProposal("policy@v1", "review", 1.0, result["result_id"], fingerprint))
+
+
+def test_learning_review_preserves_zero_control_and_observed_conversions():
+    from dataclasses import replace
+
+    from core.learning_loop.service import DefaultLearningLoopService
+
+    service = _service()
+    plan = service.register_experiment(replace(_draft_plan(), metadata={"policy_id": "policy@v1"}))
+    service.evaluate_from_snapshots(experiment_id=plan.experiment_id, primary_metric_key="conversion_rate",
+                                    control_exposures=2000, control_conversions=0,
+                                    treatment_exposures=2000, treatment_conversions=300)
+    review = DefaultLearningLoopService(service)
+    args = dict(policy_id="policy@v1", subject_id="user", experiment_id=plan.experiment_id, metric_key="conversion_rate")
+    result = review.run(**args)
+    assert result["control_conversions"] == 0 and result["treatment_conversions"] == 300
+    assert result["control_exposures"] == result["treatment_exposures"] == 2000
+    assert result["uplift"] == .15  # Canonical evaluator fallback, not relative uplift.
+    assert result["promotion_authorized"] is False
+    assert review.run(**args, expected_evidence=result["evidence_fingerprint"]) == result
+    stale = review.run(**args, expected_evidence="0" * 64)
+    assert "control_conversions" not in stale and "treatment_conversions" not in stale
 
 
 def test_learning_evidence_is_the_single_evaluation_read_path(monkeypatch):

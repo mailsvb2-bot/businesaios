@@ -35,3 +35,10 @@ test("measurement admits only exact noncausal server evidence and rejects incomp
  assert.equal(confirmMeasurement(valid,owner,plan),valid);
  for(const wrong of [{causal_claim_allowed:true},{process_key:"wrong"},{blueprint_id:"other"},{gross_savings_per_30d:{amount_minor:"1",currency:"RUB"}},{confidence:null}])assert.throws(()=>confirmMeasurement({...valid,measurement:{...r,...wrong}},owner,plan));
 });
+test("saved plans validate exact owner/baseline even when not current opportunities",()=>{
+ const historical={...plan,blueprint:{...plan.blueprint,blueprint_id:"bp_"+"a".repeat(20)},decisioncore_advisory:{...plan.decisioncore_advisory,metadata:{...plan.decisioncore_advisory.metadata,blueprint_id:"bp_"+"a".repeat(20)}},decision_recorded:true};
+ const read={...scope,status:"ok",opportunities:[],rejected:[],saved_blueprints:[historical]};
+ assert.equal(confirmDiscovery(read,owner).saved_blueprints[0],historical);
+ for(const row of [{...historical,business_id:"foreign"},{...historical,decision_recorded:"yes"},{...historical,blueprint:{...historical.blueprint,executable:true}}])assert.throws(()=>confirmDiscovery({...read,saved_blueprints:[row]},owner));
+ assert.throws(()=>confirmDiscovery({...read,saved_blueprints:[historical,historical]},owner));
+});

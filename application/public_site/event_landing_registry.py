@@ -5,6 +5,7 @@ import hmac
 import os
 import re
 import time
+from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Any
 
@@ -77,9 +78,15 @@ class EventLandingRegistry:
         # The canonical stores expose durable append_seq when this cursor is
         # requested. Ordinary iter_events reads may sort tied timestamps by
         # event_id, which is NOT lifecycle chronology.
+        facts = ((fact, sequence) for fact, sequence in _facts(self._events, tenant_id, business_id)
+                 if fact.get("entity_id") == event_id)
+        return self._lifecycle_rows(facts)
+
+    @staticmethod
+    def _lifecycle_rows(facts) -> list[dict[str, object]]:
         rows: list[dict[str, object]] = []
-        for envelope, append_seq in _facts(self._events, tenant_id, business_id):
-            if envelope.get("entity_id") != event_id or envelope.get("fact_type") not in _FACTS:
+        for envelope, append_seq in facts:
+            if envelope.get("fact_type") not in _FACTS:
                 continue
             if type(append_seq) is not int or append_seq < 1:
                 raise RuntimeError("event_landing_durable_append_sequence_required")
@@ -90,6 +97,9 @@ class EventLandingRegistry:
         return rows
     def _snapshot(self, *, tenant_id: str, business_id: str, event_id: str) -> tuple[EventLandingState, int]:
         rows = self._history(tenant_id=tenant_id, business_id=business_id, event_id=event_id)
+        return self._replay(event_id, rows)
+
+    def _replay(self, event_id: str, rows: list[dict[str, object]]) -> tuple[EventLandingState, int]:
         if not rows or rows[0]["type"] != _CREATED:
             raise KeyError("event_landing_not_found")
         initial = dict(rows[0]["payload"])
@@ -115,11 +125,16 @@ class EventLandingRegistry:
         """List only current business pages using the existing canonical event store."""
         if not tenant_id or not business_id or type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("event_landing_list_scope_invalid")
-        event_ids = {f["entity_id"] for f, _ in _facts(self._events, tenant_id, business_id)
-                     if f.get("fact_type") == _CREATED and isinstance(f.get("entity_id"), str) and f["entity_id"]}
+        histories, event_ids = defaultdict(list), set()
+        for fact, sequence in _facts(self._events, tenant_id, business_id):
+            event_id = fact.get("entity_id")
+            if isinstance(event_id, str) and event_id and fact.get("fact_type") in _FACTS:
+                histories[event_id].append((fact, sequence))
+                if fact.get("fact_type") == _CREATED:
+                    event_ids.add(event_id)
         pages = []
         for event_id in sorted(event_ids)[:limit]:
-            state = self.get(tenant_id=tenant_id, business_id=business_id, event_id=event_id)
+            state, _ = self._replay(event_id, self._lifecycle_rows(histories[event_id]))
             pages.append({"event_id": event_id, "title": state.draft.hero_title, "status": state.status.value, "revision": state.revision})
         return pages
     @staticmethod

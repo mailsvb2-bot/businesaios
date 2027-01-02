@@ -114,6 +114,8 @@ Evidence added:
 `tests/integration/api/test_phase18_support_consent_diagnostics_http.py`,
 `tests/unit/security/test_support_case_route_access_policy_phase18.py`
 and an expanded source-locked Playwright support-console user journey.
+For operator case transitions, the selected case, revision, action and original idempotency key remain frozen after an unknown acknowledgement, even when the case leaves the actionable queue. An exact replay is confirmed only for the matching business, case, expected revision, status and claimant. Queue read failure cannot create a fresh write; an operator must refresh or explicitly abandon the uncertain operation. The existing source-locked browser journey now includes a lost resolve response and exact retry. A separate signed SQLite/PostgreSQL loopback fixture exercises that path at mobile and desktop widths with actual canonical history and no provider calls.
+
 The manifest is **mapped**, not parity-proven: complete donor semantics,
 production PostgreSQL multi-worker contention, independently issued actual
 support credentials, real customer consent in deployment and ClientPlatform

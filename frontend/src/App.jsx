@@ -405,7 +405,7 @@ function operationProvidersFor(catalog) {
   });
 }
 
-function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwitchBusiness, onBusinessRenamed }) {
+export function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwitchBusiness, onBusinessRenamed }) {
   const profile = data.business_profile || {};
   const [businessName, setBusinessName] = useState(profile.name || "");
   const progress = data.onboarding_progress || {};
@@ -498,9 +498,9 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const [customerSales, setCustomerSales] = useState(null);
   const [salesSources, setSalesSources] = useState(null);
   const [communications, setCommunications] = useState(null);
-  const [customerListBusy, setCustomerListBusy] = useState(false);
+  const [customerListStatus, setCustomerListStatus] = useState("idle");
+  const [customerTimelineStatus, setCustomerTimelineStatus] = useState("idle");
   const [customerDetailBusy, setCustomerDetailBusy] = useState(false);
-  const customerBusy = customerListBusy || customerDetailBusy;
   const customerScope = useMemo(() => ({}), [apiKey, data.tenant_id, data.business_id, customersUrl]);
   const panelScope = useDeferredWorkspaceGeneration(customerScope);
   const customerScopeRef = useRef(customerScope);
@@ -516,7 +516,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     ++customerListRequest.current;
     ++customerDetailRequest.current;
     setCustomers([]); setSelectedCustomerId(""); setCustomerTimeline([]); setCustomerSales(null);
-    setCustomerError(""); setCustomerListBusy(false); setCustomerDetailBusy(false);
+    setCustomerError(""); setCustomerListStatus("idle"); setCustomerTimelineStatus("idle"); setCustomerDetailBusy(false);
     return () => { customerScopeRef.current = null; customerListOwner.current = null; ++customerListRequest.current; ++customerDetailRequest.current; };
   }, [customerScope]);
   const [customerError, setCustomerError] = useState("");
@@ -585,25 +585,29 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
     const current = () => customerScopeRef.current === customerScope && request === customerListRequest.current;
     if (!apiKey) {
       setCustomers([]); setSelectedCustomerId(""); setCustomerTimeline([]); setCustomerSales(null);
+      setCustomerListStatus("idle"); setCustomerTimelineStatus("idle");
       return [];
     }
-    setCustomerListBusy(true);
+    customerListOwner.current = null;
+    ++customerDetailRequest.current;
+    setCustomerListStatus("loading");
+    setCustomerTimelineStatus("idle");
+    setCustomerTimeline([]); setCustomerSales(null); setCustomerDetailBusy(false);
     setCustomerError("");
     try {
       const payload = await getJson(customersUrl, authHeaders);
       if (!current()) return [];
-      if ((payload.business_id && payload.business_id !== data.business_id) ||
-          (payload.tenant_id && payload.tenant_id !== data.tenant_id)) throw Error("customer_scope_mismatch");
-      const rows = Array.isArray(payload.customers) ? payload.customers : [];
+      verifyOwnerRead(payload);
+      if (!Array.isArray(payload.customers) || payload.customers.some((row) => typeof row?.customer_id !== "string" || !row.customer_id) || new Set(payload.customers.map((row) => row.customer_id)).size !== payload.customers.length) throw Error("customer_list_unconfirmed");
+      const rows = payload.customers;
       customerListOwner.current = customerScope;
       setCustomers(rows);
       setSelectedCustomerId((previous) => previous && rows.some((row) => row.customer_id === previous) ? previous : (rows[0]?.customer_id || ""));
+      setCustomerListStatus("ready");
       return rows;
     } catch {
-      if (current()) setCustomerError("Не удалось загрузить клиентов. Внешние действия не выполнялись.");
+      if (current()) { setCustomerListStatus("error"); setCustomerError("Не удалось загрузить клиентов. Внешние действия не выполнялись."); }
       return [];
-    } finally {
-      if (current()) setCustomerListBusy(false);
     }
   };
 
@@ -644,22 +648,25 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
   const loadCustomerTimeline = async (customerId) => {
     if (!apiKey || !customerId || customerScopeRef.current !== customerScope || customerListOwner.current !== customerScope) return [];
     const request = ++customerDetailRequest.current;
-    const current = () => customerScopeRef.current === customerScope && request === customerDetailRequest.current;
+    const current = () => customerScopeRef.current === customerScope && customerSelectedRef.current === customerId && request === customerDetailRequest.current;
     setCustomerDetailBusy(true);
+    setCustomerTimelineStatus("loading");
+    setCustomerTimeline([]);
     setCustomerError("");
     setCustomerSales(null);
     try {
       const payload = await getJson(`${customersUrl}?customer_id=${encodeURIComponent(customerId)}`, authHeaders);
       if (!current()) return [];
-      if ((payload.business_id && payload.business_id !== data.business_id) ||
-          (payload.tenant_id && payload.tenant_id !== data.tenant_id)) throw Error("customer_scope_mismatch");
-      const rows = Array.isArray(payload.timeline?.entries) ? payload.timeline.entries : [];
+      verifyOwnerRead(payload);
+      if (!Array.isArray(payload.customers) || !payload.customers.some((row) => row?.customer_id === customerId) || payload.timeline?.available !== true || !Array.isArray(payload.timeline.entries)) throw Error("customer_timeline_unconfirmed");
+      const rows = payload.timeline.entries;
+      setCustomerTimelineStatus("ready");
       setCustomerTimeline(rows);
       setCustomerSales(payload.sales?.available && Array.isArray(payload.sales.leads) ? payload.sales.leads : null);
       return rows;
     } catch {
       if (current()) {
-        setCustomerTimeline([]); setCustomerSales(null); setCustomerError("Не удалось открыть историю клиента.");
+        setCustomerTimeline([]); setCustomerSales(null); setCustomerTimelineStatus("error"); setCustomerError("Не удалось открыть историю клиента.");
       }
       return [];
     } finally {
@@ -786,12 +793,13 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
 
   useLayoutEffect(() => {
     ++customerDetailRequest.current;
-    setCustomerTimeline([]); setCustomerSales(null); setCustomerDetailBusy(false);
-    if (selectedCustomerId) void loadCustomerTimeline(selectedCustomerId);
+    setCustomerTimeline([]); setCustomerSales(null); setCustomerTimelineStatus("idle"); setCustomerDetailBusy(false);
+    if (selectedCustomerId && customerListStatus === "ready") void loadCustomerTimeline(selectedCustomerId);
     return () => { ++customerDetailRequest.current; };
-  }, [selectedCustomerId, customerScope]);
+  }, [selectedCustomerId, customerScope, customerListStatus]);
 
   const prepareForCustomer = (identity) => {
+    if (customerListOwner.current !== customerScope || customerScopeRef.current !== customerScope || customerListStatus !== "ready") return;
     if (pendingProgramLesson) {
       setOperationError("Сначала отмените или восстановите защищённый черновик урока.");
       revealSection("business-operations-title");
@@ -1752,8 +1760,10 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
         </div>
         <p className="muted-text">Клиенты появляются здесь из подтверждённых входящих событий подключённых каналов. Отдельной CRM-копии {PUBLIC_BRAND} не создаёт.</p>
         {customerError ? <div className="error-box inline-error" role="alert">{customerError}</div> : null}
-        {customerBusy && !customers.length ? <div className="loading-box">Загружаем клиентов…</div> : null}
-        {customers.length ? (
+        <button type="button" className="ghost small" disabled={!apiKey || customerListStatus === "loading" || customerDetailBusy} onClick={() => void refreshCustomers()}>Обновить список клиентов</button>
+        {customerListStatus === "error" ? <p role="status">Список клиентов не подтверждён.</p> : null}
+        {customerListStatus === "loading" || customerListStatus === "idle" ? <div className="loading-box" role="status">Загружаем клиентов…</div> : null}
+        {customerListStatus === "ready" && customers.length ? (
           <div className="customers-layout">
             <div className="customer-list">
               {customers.map((customer) => <button type="button" className={`customer-row ${selectedCustomer?.customer_id === customer.customer_id ? "selected" : ""}`} aria-current={selectedCustomer?.customer_id === customer.customer_id ? "true" : undefined} onClick={() => setSelectedCustomerId(customer.customer_id)} key={customer.customer_id}>
@@ -1788,7 +1798,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
                 </> : null}
                 <h3>История</h3>
                 <div className="timeline-list">
-                  {customerTimeline.length ? customerTimeline.slice().reverse().map((entry) => <article className="timeline-row" key={entry.source_id}>
+                  {customerTimelineStatus === "loading" || customerTimelineStatus === "idle" ? <p role="status">Запрашиваем историю клиента…</p> : customerTimelineStatus === "error" ? <p role="status">История клиента не подтверждена.</p> : customerTimeline.length ? customerTimeline.slice().reverse().map((entry) => <article className="timeline-row" key={entry.source_id}>
                     <strong>{entry.title || entry.kind}</strong>
                     <span>{entry.detail || entry.source_type}</span>
                     <small>{entry.occurred_at_ms ? new Date(entry.occurred_at_ms).toLocaleString("ru-RU") : ""}{entry.amount_minor !== null && entry.amount_minor !== undefined ? ` · ${(Number(entry.amount_minor) / 100).toLocaleString("ru-RU")} ${entry.currency || ""}` : ""}</small>
@@ -1797,7 +1807,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
               </> : null}
             </div>
           </div>
-        ) : <p className="empty-state">Клиенты появятся здесь после входящих событий из подключённых каналов.</p>}
+        ) : customerListStatus === "ready" ? <p className="empty-state">Клиенты появятся здесь после входящих событий из подключённых каналов.</p> : null}
       </section>
       </div>
 
@@ -1883,7 +1893,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       </div>
 
       <div className="route-group" data-route="settings" style={routeStyle("settings")}>
-      <BusinessSettingsWorkspace key={`settings:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} getJson={getJson} postJson={postJson} onSaved={(value) => { setBusinessName(value.business_name); onBusinessRenamed?.(data.business_id, value.business_name); }} />
+      <BusinessSettingsWorkspace key={`settings:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} tenantId={data.tenant_id} businessId={data.business_id} getJson={getJson} postJson={postJson} onSaved={(value) => { setBusinessName(value.business_name); onBusinessRenamed?.(data.business_id, value.business_name); }} />
       {apiKey ? <OwnerControlWorkspace baseApi={baseApi} headers={authHeaders} getJson={getJson} initialGetJson={initialOwnerRead} postJson={postJson} tenantId={data.tenant_id} businessId={data.business_id} active={!ROUTED_NAVIGATION || activeRoute === "settings"} /> : null}
       </div>
 
@@ -1923,7 +1933,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       <ProgramPublicationWorkspace key={`programs:${data.tenant_id}:${data.business_id}`}
         apiBase={baseApi} apiKey={apiKey} tenantId={data.tenant_id}
         businessId={data.business_id} getJson={getJson} initialGetJson={initialOwnerRead} postJson={postJson}
-        customers={customers} onRefreshCustomers={refreshCustomers}
+        customers={customerListStatus === "ready" ? customers : []} customerListStatus={customerListStatus} onRefreshCustomers={refreshCustomers}
         sendableProviders={readyOperationProviders.map((provider) => provider.provider_key)}
         onPrepareLessonSend={prepareProgramLesson}
         suggestedApprovalIds={programApprovalIds} />
@@ -1931,7 +1941,7 @@ function Workspace({ data, apiBase, businesses, onRestart, onRetryAccess, onSwit
       </div>
 
       <div className="route-group" data-route="ads" style={routeStyle("ads")}>
-      <AdvertisingStudioWorkspace key={`ads:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} postJson={postJson} getJson={getJson} />
+      <AdvertisingStudioWorkspace key={`ads:${data.tenant_id}:${data.business_id}`} apiBase={baseApi} apiKey={apiKey} tenantId={data.tenant_id} businessId={data.business_id} postJson={postJson} getJson={getJson} />
 
       <AcquisitionPlanner enabled={Boolean(apiKey)} key={`acquisition:${data.tenant_id}:${data.business_id}`} eventLandings={{tenantId:data.tenant_id,businessId:data.business_id,sessionKey:apiKey,load:()=>getJson(`${baseApi}/business-workspace/event-landings`,authHeaders)}} marketObservation={{tenantId:data.tenant_id,businessId:data.business_id,sessionKey:apiKey,load:()=>getJson(`${baseApi}/business-workspace/acquisition/market-observations`,authHeaders)}} onEvaluate={(payload) => postJson(acquisitionUrl, payload, authHeaders)}
         onLaunch={(payload) => postJson(`${acquisitionUrl}/launch`, payload, authHeaders)}

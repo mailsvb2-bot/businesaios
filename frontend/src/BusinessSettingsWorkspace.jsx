@@ -85,7 +85,10 @@ function CanonicalParameters({ settings }) {
   );
 }
 
-export function BusinessSettingsWorkspace({ apiBase, apiKey, getJson, postJson, onSaved }) {
+export function BusinessSettingsWorkspace(props) {
+  return <ScopedBusinessSettingsWorkspace key={JSON.stringify([props.apiBase,props.apiKey,props.tenantId,props.businessId])} {...props}/>;
+}
+function ScopedBusinessSettingsWorkspace({ apiBase, apiKey, tenantId, businessId, getJson, postJson, onSaved }) {
   const [settings, setSettings] = useState(null);
   const [name, setName] = useState("");
   const [activity, setActivity] = useState("");
@@ -94,6 +97,8 @@ export function BusinessSettingsWorkspace({ apiBase, apiKey, getJson, postJson, 
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const pending = useRef(null);
+  const [awaitingReadback, setAwaitingReadback] = useState(false);
+  const [canAbandon, setCanAbandon] = useState(false);
   // One native form submission path for mouse, touch and keyboard.
   // The ref fences duplicate requests before React commits the busy state.
   const submitting = useRef(false);
@@ -101,10 +106,16 @@ export function BusinessSettingsWorkspace({ apiBase, apiKey, getJson, postJson, 
   const url = apiBase.replace(/\/$/, "") + "/business-workspace/settings";
   const headers = apiKey ? { "X-API-Key": apiKey } : {};
 
-  const apply = (value) => {
-    if (!value || !Number.isInteger(value.revision) || !value.business_id) {
-      throw new Error("Некорректное подтверждение сервера");
+  const validateView = (value) => {
+    if (value?.tenant_id !== tenantId || value.business_id !== businessId ||
+        !Number.isSafeInteger(value.revision) || value.revision < 0 ||
+        ![value.business_name,value.activity_description,value.timezone_name].every(v => typeof v === "string")) {
+      throw new Error("Некорректное подтверждение настроек бизнеса");
     }
+    return value;
+  };
+  const apply = (value) => {
+    validateView(value);
     setSettings(value);
     setName(value.business_name || "");
     setActivity(value.activity_description || "");
@@ -123,7 +134,7 @@ export function BusinessSettingsWorkspace({ apiBase, apiKey, getJson, postJson, 
   }, [url, apiKey, getJson]);
 
   const refresh = async () => {
-    if (!apiKey || busy) return;
+    if (!apiKey || busy || pending.current || submitting.current) return;
     const seq = ++generation.current;
     setBusy("refresh");
     setError("");
@@ -140,52 +151,99 @@ export function BusinessSettingsWorkspace({ apiBase, apiKey, getJson, postJson, 
     }
   };
 
+  // The write receipt is not the full settings projection. Always recover
+  // the exact current owner view via its existing read endpoint.
+  const matchesAttempt = (value, attempt) => value.revision > attempt.payload.expected_revision &&
+    ["business_name","activity_description","timezone_name"].every(k => value[k] === attempt.payload[k]);
+  const settle = async (attempt, seq, abandon = false) => {
+    try {
+      const current = validateView(await getJson(url, headers));
+      if (seq !== generation.current) return;
+      if (attempt.requiresProjection && current.projection_source !== attempt.requiresProjection)
+        throw new Error("Полная проекция настроек недоступна");
+      const baseline = current.revision === attempt.payload.expected_revision;
+      if (current.revision < attempt.payload.expected_revision ||
+          (baseline && (!abandon || attempt.acknowledged))) {
+        setCanAbandon(baseline && !attempt.acknowledged);
+        throw new Error("Сохранение ещё не подтверждено новой версией");
+      }
+      pending.current = null;
+      setCanAbandon(false);
+      setAwaitingReadback(false);
+      apply(current);
+      onSaved?.(current);
+      if (matchesAttempt(current, attempt)) {
+        setNotice(attempt.acknowledged ? "Настройки сохранены." : "Точные настройки подтверждены повторным чтением.");
+        setError("");
+      } else if (abandon) {
+        setNotice("Команда не повторялась. Показаны текущие настройки.");
+        setError("");
+      } else {
+        setNotice("");
+        setError("Сохранение не подтверждено текущими данными. Показаны фактические настройки; проверьте их перед следующим изменением.");
+      }
+    } catch (reason) {
+      if (seq === generation.current) {
+        setAwaitingReadback(true);
+        setError("Актуальные настройки пока не подтверждены. Проверьте сохранённые настройки без повторной записи.");
+      }
+    }
+  };
+
+  const recheck = async (abandon = false) => {
+    if (!pending.current || busy || submitting.current ||
+        (abandon && (!canAbandon || !window.confirm("Не повторять команду и загрузить текущие настройки? Исходный результат остаётся неизвестным.")))) return;
+    submitting.current = true;
+    setCanAbandon(false);
+    const seq = generation.current;
+    setBusy("readback");
+    setError("");
+    try { await settle(pending.current, seq, abandon); }
+    finally { submitting.current = false; if (seq === generation.current) setBusy(""); }
+  };
+
   const save = async (event) => {
     event.preventDefault();
-    if (!apiKey || busy || submitting.current || !settings || !name.trim()) return;
+    if (!apiKey || busy || submitting.current || pending.current || !settings || !name.trim()) return;
     submitting.current = true;
     const seq = generation.current;
     setBusy("save");
+    setCanAbandon(false);
     setError("");
     setNotice("");
+    const payload = {
+      business_name: name.trim(), activity_description: activity.trim(),
+      timezone_name: timezone, expected_revision: settings.revision,
+      ...(settings.name_source === "application.organization.registry" &&
+        Number.isInteger(settings.organization_updated_at_ms)
+        ? { expected_organization_updated_at_ms: settings.organization_updated_at_ms } : {}),
+    };
+    const nonce = new Uint8Array(16);
+    crypto.getRandomValues(nonce);
+    const attempt = {
+      payload, key: "settings-" + Array.from(nonce, (v) => v.toString(16).padStart(2, "0")).join(""),
+      requiresProjection: settings.projection_source, acknowledged: false,
+    };
+    pending.current = attempt;
     try {
-      const payload = {
-        business_name: name.trim(), activity_description: activity.trim(),
-        timezone_name: timezone, expected_revision: settings.revision,
-        ...(settings.name_source === "application.organization.registry" &&
-          Number.isInteger(settings.organization_updated_at_ms)
-          ? { expected_organization_updated_at_ms: settings.organization_updated_at_ms } : {}),
-      };
-      const signature = JSON.stringify(payload);
-      if (!pending.current || pending.current.signature !== signature) {
-        // getRandomValues is available in WebKit even where randomUUID isn't.
-        const nonce = new Uint8Array(16);
-        crypto.getRandomValues(nonce);
-        pending.current = {
-          signature,
-          key: "settings-" + Array.from(nonce, (v) => v.toString(16).padStart(2, "0")).join(""),
-        };
+      try {
+        const result = await postJson(url, payload, {
+          ...headers, "X-Idempotency-Key": attempt.key,
+        });
+        if (seq !== generation.current) return;
+        attempt.acknowledged = result?.tenant_id === tenantId && result.business_id === businessId &&
+          result.revision === payload.expected_revision + 1 && matchesAttempt(result, attempt);
+      } catch (reason) {
+        if (seq !== generation.current) return;
+        if (reason?.httpStatus >= 400 && reason.httpStatus < 500 && reason.httpStatus !== 408) {
+          pending.current = null;
+          setError(reason.httpStatus === 409
+            ? "Настройки изменились в другой вкладке. Обновите данные перед сохранением."
+            : "Настройки не сохранены: " + reason.message);
+          return;
+        }
       }
-      const result = await postJson(url, payload, {
-        ...headers, "X-Idempotency-Key": pending.current.key,
-      });
-      if (seq !== generation.current) return;
-      if (result.business_id !== settings.business_id ||
-          !Number.isInteger(result.revision) || result.revision <= settings.revision) {
-        throw new Error("Сервер не подтвердил изменение версии");
-      }
-      apply(result);
-      pending.current = null;
-      onSaved?.(result);
-      setNotice("Настройки сохранены.");
-    } catch (reason) {
-      if (seq !== generation.current) return;
-      if (reason.httpStatus === 409) {
-        pending.current = null;
-        setError("Настройки изменились в другой вкладке. Обновите данные перед сохранением.");
-      } else {
-        setError("Результат сохранения неизвестен: " + reason.message + ". Повтор использует тот же ключ операции.");
-      }
+      await settle(attempt, seq);
     } finally {
       submitting.current = false;
       if (seq === generation.current) setBusy("");
@@ -209,34 +267,36 @@ export function BusinessSettingsWorkspace({ apiBase, apiKey, getJson, postJson, 
     <section className="panel" aria-labelledby="business-settings-title">
       <div className="panel-title-row">
         <div><p className="eyebrow">Профиль бизнеса</p><h2 id="business-settings-title">Настройки</h2></div>
-        <button type="button" className="ghost" onClick={refresh} disabled={!apiKey || Boolean(busy)}>Обновить</button>
+        <button type="button" className="ghost" onClick={refresh} disabled={!apiKey || Boolean(busy) || awaitingReadback}>Обновить</button>
       </div>
       <p className="muted-text">Данные относятся только к текущему бизнесу. Изменения подтверждаются сервером.</p>
       {error ? <p role="alert" className="error-box inline-error">{error}</p> : null}
       {notice ? <p role="status">{notice}</p> : null}
+      {awaitingReadback && <button type="button" className="ghost" disabled={Boolean(busy)} onClick={()=>void recheck()}>Проверить сохранённые настройки</button>}
+      {awaitingReadback && canAbandon && <button type="button" className="ghost" disabled={Boolean(busy)} onClick={()=>void recheck(true)}>Загрузить текущие настройки без повтора</button>}
       {!settings ? <p className="muted-text">Загружаем настройки…</p> : (
         <form onSubmit={save}>
           <label>Название бизнеса
-            <input value={name} maxLength={200} disabled={Boolean(busy)}
-              onChange={(event) => { setName(event.target.value); pending.current = null; }} required />
+            <input value={name} maxLength={200} disabled={Boolean(busy) || awaitingReadback}
+              onChange={(event) => { setName(event.target.value); }} required />
           </label>
           <label>Описание деятельности
-            <textarea value={activity} maxLength={2000} rows={3} disabled={Boolean(busy)}
-              onChange={(event) => { setActivity(event.target.value); pending.current = null; }} />
+            <textarea value={activity} maxLength={2000} rows={3} disabled={Boolean(busy) || awaitingReadback}
+              onChange={(event) => { setActivity(event.target.value); }} />
           </label>
           <label>Часовой пояс
-            <select value={timezone} disabled={Boolean(busy)} onChange={(event) => { setTimezone(event.target.value); pending.current = null; }}>
+            <select value={timezone} disabled={Boolean(busy) || awaitingReadback} onChange={(event) => { setTimezone(event.target.value); }}>
               {zoneOptions.map(([id, title]) => <option value={id} key={id}>{title}</option>)}
             </select>
           </label>
           {/* Explicit click handling avoids WebKit native submit gaps; onSubmit retains Enter-key access.
               Both events share save() and its synchronous submitting ref for at-most-once dispatch. */}
-          <button type="submit" className="primary" onClick={save} disabled={!apiKey || Boolean(busy) || !name.trim()}>
+          <button type="submit" className="primary" onClick={save} disabled={!apiKey || Boolean(busy) || awaitingReadback || !name.trim()}>
             {busy === "save" ? "Сохраняем…" : "Сохранить настройки"}
           </button>
         </form>
       )}
-      {settings && settings.projection_source ? (
+      {settings && settings.projection_source && !awaitingReadback && busy !== "save" && busy !== "readback" ? (
         <>
           <OrganizationCard settings={settings} apiBase={apiBase} apiKey={apiKey} postJson={postJson} onSaved={() => refresh()} />
           <CanonicalParameters settings={settings} />

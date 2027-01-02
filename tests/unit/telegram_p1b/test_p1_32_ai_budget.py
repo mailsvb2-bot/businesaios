@@ -68,7 +68,7 @@ def test_period_caps_are_shown_when_the_budget_owner_has_them(monkeypatch):
             return (("day", 100, 10), ("week", 500, 50))
 
     import core.llm.budget as budget
-    monkeypatch.setattr(budget.EventStoreDailyTokenBudget, "_sum", lambda self, *, tenant_id, user_id, period="day": (7 if period == "day" else 70, 0))
+    monkeypatch.setattr(budget.EventStoreDailyTokenBudget, "_sum", lambda self, *, tenant_id, user_id, period="day", day=None: (7 if period == "day" else 70, 0))
     view = ai_budget_overview(Store([]), tenant_id="t1", caps=Caps(), now_ms=NOW)
     assert [(p["period"], p["spent_tokens"], p["tenant_cap"]) for p in view["periods"]] == [("day", 7, 100), ("week", 70, 500)]
     assert view["period_caps_supported"] is True
@@ -88,3 +88,48 @@ def test_handler_and_flagged_route(monkeypatch):
     assert http.get("/business-workspace/ai-budget").status_code == 404
     monkeypatch.setenv("BAI_WEB_AI_BUDGET_ENABLED", "1")
     assert http.get("/business-workspace/ai-budget").json() == {"periods": []} and seen == {"tenant_id": "t1"}
+
+
+def test_period_budget_projection_follows_owner_across_calendar_windows():
+    from datetime import UTC, datetime
+
+    from core.llm.budget import EventStoreDailyTokenBudget
+    from runtime.platform.event_store.memory_event_store import MemoryEventStore
+
+    day = "2027-01-06"
+    now = int(datetime(2027, 1, 6, 12, tzinfo=UTC).timestamp() * 1000)
+    store = MemoryEventStore()
+    caps = BudgetCaps(tenant_tokens_per_day=100, user_tokens_per_day=100,
+                      tenant_tokens_per_week=500, user_tokens_per_week=500,
+                      tenant_tokens_per_month=1000, user_tokens_per_month=1000)
+    pending = {"revision": 3, "pending": {
+        "yesterday": {"day": "2027-01-05", "user_id": "u1", "tokens": 80},
+        "prior-week": {"day": "2027-01-02", "user_id": "u1", "tokens": 150},
+        "prior-month": {"day": "2026-12-31", "user_id": "u1", "tokens": 500}}}
+    key = "llm:pending:v2"
+    store.set_setting(tenant_id="t1", key=key, value=pending)
+    budget = EventStoreDailyTokenBudget(event_store=store, caps=caps)
+    expected = budget.pending_by_period(tenant_id="t1", user_id="", day=day)
+    assert expected == {"day": (0, 0), "week": (80, 0), "month": (230, 0)}
+    view = ai_budget_overview(store, tenant_id="t1", caps=caps, now_ms=now)
+    assert [(p["period"], p["reserved_tokens"], p["remaining_tokens"], p["used_pct"]) for p in view["periods"]] == [
+        ("day", 0, 100, 0), ("week", 80, 420, 16), ("month", 230, 770, 23)]
+    assert view["reserved_tokens"] == 0 and view["available"]
+    assert store.get_setting(tenant_id="t1", key=key) == pending
+    assert ai_budget_overview(store, tenant_id="foreign", caps=caps, now_ms=now)["reserved_tokens"] == 0
+
+    # Legacy claims in a still-current week/month remain in the canonical read.
+    another = MemoryEventStore()
+    another.set_setting(tenant_id="t1", key="llm:pending:v1:2027-01-05",
+                        value={"pending": {"yesterday": {"user_id": "u1", "tokens": 80}}})
+    legacy = ai_budget_overview(another, tenant_id="t1", caps=caps, now_ms=now)
+    assert [p["reserved_tokens"] for p in legacy["periods"]] == [0, 80, 80]
+
+    # Malformed and contradictory reservations must not imply a known remainder.
+    store.set_setting(tenant_id="t1", key="llm:pending:v1:2027-01-05",
+                      value={"pending": {"duplicate": {"user_id": "u1", "tokens": 20}}})
+    corrupt = ai_budget_overview(store, tenant_id="t1", caps=caps, now_ms=now)
+    assert not corrupt["available"] and corrupt["reserved_tokens"] is None
+    assert all(p["reserved_tokens"] is None and p["remaining_tokens"] is None and p["used_pct"] is None
+               for p in corrupt["periods"])
+    assert store.get_setting(tenant_id="t1", key=key) == pending

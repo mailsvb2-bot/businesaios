@@ -32,6 +32,13 @@ export function validatePartnerRanking(value,tenant,business,candidates){
   }))return null;
   return value.ranking;
 }
+// Only an uncertain or temporary transport failure permits a new explicit
+// read-only preparation request. Invalid or definitive signed replies do not.
+export function partnerPreparationRetryable(reason){
+  const status=reason?.httpStatus;
+  return status===undefined||status===0||status===408||status===429||
+    Number.isInteger(status)&&status>=500&&status<=599;
+}
 export function validatePartnerProposal(value,tenant,business,partnerId){
   const p=value?.proposal;
   if(!exactScope(value,tenant,business)||p?.business_id!==business||p.partner_id!==partnerId||

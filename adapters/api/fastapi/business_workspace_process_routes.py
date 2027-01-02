@@ -5,7 +5,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
-from adapters.api.fastapi.router_support import business_owner_scope, json_body
+from adapters.api.fastapi.router_support import business_owner_scope, json_body, owner_idempotency_key
 from application.process_discovery import (
     CanonicalProcessWorkspace,
     ProcessRequestIdempotency,
@@ -18,16 +18,8 @@ from entrypoints.api.request_context import RequestContext
 CANON_BUSINESS_WORKSPACE_PROCESS_ROUTES = True
 
 
-def _raise_workspace_error(exc: ProcessWorkspaceError) -> None:
+def _raise_workspace_error(exc: ProcessWorkspaceError | ProcessRequestIdempotencyError) -> None:
     raise HTTPException(status_code=exc.status_code, detail=exc.code) from exc
-
-
-def _raise_idempotency_error(exc: ProcessRequestIdempotencyError) -> None:
-    raise HTTPException(status_code=exc.status_code, detail=exc.code) from exc
-
-
-def _idempotency_key(request: Request) -> str:
-    return str(request.headers.get("x-idempotency-key") or request.headers.get("idempotency-key") or "").strip()
 
 
 def _begin(
@@ -38,7 +30,7 @@ def _begin(
             tenant_id=tenant_id, operation=operation, raw_key=raw_key, semantic_scope=semantic_scope,
         )
     except ProcessRequestIdempotencyError as exc:
-        _raise_idempotency_error(exc)
+        _raise_workspace_error(exc)
 
 
 def _mark_failed(idempotency: ProcessRequestIdempotency, lease, reason: object) -> None:
@@ -46,6 +38,22 @@ def _mark_failed(idempotency: ProcessRequestIdempotency, lease, reason: object) 
         idempotency.fail(lease=lease, reason=str(reason or "process_request_failed"))
     except Exception:
         return
+
+
+def _finish_mutation(idempotency, lease, operation, *, mark_unexpected=False):
+    if lease.replay_payload is not None:
+        return lease.replay_payload
+    try:
+        result = operation()
+    except ProcessWorkspaceError as exc:
+        _mark_failed(idempotency, lease, exc.code)
+        _raise_workspace_error(exc)
+    except Exception as exc:
+        if mark_unexpected:
+            _mark_failed(idempotency, lease, exc.__class__.__name__)
+        raise
+    idempotency.complete(lease=lease, payload=result)
+    return result
 
 
 def register_business_workspace_process_routes(
@@ -63,23 +71,15 @@ def register_business_workspace_process_routes(
             request=request, auth_bundle=auth_bundle, required_scope="provider_control_plane"
         )
         body = await json_body(request)
-        raw_key = _idempotency_key(request)
+        raw_key = owner_idempotency_key(request)
         lease = _begin(
             idempotency=request_idempotency, tenant_id=tenant_id, operation="record_observation", raw_key=raw_key,
             semantic_scope={"business_id": business_id, "payload": body},
         )
-        if lease.replay_payload is not None:
-            return lease.replay_payload
         user_id = str(getattr(principal, "subject_id", None) or getattr(principal, "user_id", None) or "owner")
-        try:
-            result = workspace.record_observation(
-                tenant_id=tenant_id, business_id=business_id, user_id=user_id, payload=body, request_id=raw_key,
-            )
-        except ProcessWorkspaceError as exc:
-            _mark_failed(request_idempotency, lease, exc.code)
-            _raise_workspace_error(exc)
-        request_idempotency.complete(lease=lease, payload=result)
-        return result
+        return _finish_mutation(request_idempotency, lease, lambda: workspace.record_observation(
+            tenant_id=tenant_id, business_id=business_id, user_id=user_id, payload=body, request_id=raw_key,
+        ))
 
     @router.get("/business-workspace/process-observations/suggestions", tags=["business-workspace"])
     async def process_observation_suggestions(request: Request) -> dict:
@@ -114,20 +114,12 @@ def register_business_workspace_process_routes(
         clean_opportunity_id = str(opportunity_id or "").strip()
         lease = _begin(
             idempotency=request_idempotency, tenant_id=tenant_id, operation="build_blueprint",
-            raw_key=_idempotency_key(request),
+            raw_key=owner_idempotency_key(request),
             semantic_scope={"business_id": business_id, "opportunity_id": clean_opportunity_id, "payload": body},
         )
-        if lease.replay_payload is not None:
-            return lease.replay_payload
-        try:
-            result = workspace.build(
-                tenant_id=tenant_id, business_id=business_id, opportunity_id=clean_opportunity_id, payload=body,
-            )
-        except ProcessWorkspaceError as exc:
-            _mark_failed(request_idempotency, lease, exc.code)
-            _raise_workspace_error(exc)
-        request_idempotency.complete(lease=lease, payload=result)
-        return result
+        return _finish_mutation(request_idempotency, lease, lambda: workspace.build(
+            tenant_id=tenant_id, business_id=business_id, opportunity_id=clean_opportunity_id, payload=body,
+        ))
 
     @router.post(
         "/business-workspace/process-blueprints/{blueprint_id}/decision",
@@ -164,25 +156,18 @@ def register_business_workspace_process_routes(
         )
         lease = _begin(
             idempotency=request_idempotency, tenant_id=tenant_id, operation="run_blueprint_decision",
-            raw_key=_idempotency_key(request),
+            raw_key=owner_idempotency_key(request),
             semantic_scope={"business_id": business_id, "blueprint_id": clean_blueprint_id},
         )
-        if lease.replay_payload is not None:
-            return lease.replay_payload
-        try:
+        def execute():
             result = headless_handlers.execute_goal(goal_request)
             result_payload = {**(result.model_dump() if hasattr(result, "model_dump") else dict(result)), "process_blueprint_id": clean_blueprint_id, "process_baseline_fingerprint": str(advisory["baseline_fingerprint"])}
             workspace.bind_decision_result(
                 tenant_id=tenant_id, business_id=business_id, blueprint_id=clean_blueprint_id, result=result_payload,
             )
-        except ProcessWorkspaceError as exc:
-            _mark_failed(request_idempotency, lease, exc.code)
-            _raise_workspace_error(exc)
-        except Exception as exc:
-            _mark_failed(request_idempotency, lease, exc.__class__.__name__)
-            raise
-        request_idempotency.complete(lease=lease, payload=result_payload)
-        return result_payload
+            return result_payload
+
+        return _finish_mutation(request_idempotency, lease, execute, mark_unexpected=True)
 
     @router.get(
         "/business-workspace/process-blueprints/{blueprint_id}/measurement",

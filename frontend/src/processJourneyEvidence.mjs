@@ -17,6 +17,14 @@ export function confirmDiscovery(value,owner) {
       money(item.realized_loss_per_30d) && money(item.revenue_at_risk_per_30d));
     ids.add(item.opportunity_id);
   }
+  if(value.saved_blueprints!==undefined){
+    requireEvidence(Array.isArray(value.saved_blueprints));
+    const savedIds=new Set();
+    for(const plan of value.saved_blueprints){
+      confirmSavedBlueprint(plan,owner);
+      requireEvidence(!savedIds.has(plan.blueprint.blueprint_id));savedIds.add(plan.blueprint.blueprint_id);
+    }
+  }
   return value;
 }
 export function confirmObservation(value,owner,body) {
@@ -35,6 +43,12 @@ export function confirmBlueprint(value,owner,opportunity,body) {
     hex(m.baseline_fingerprint) && m.requested_stage===b.initial_stage && m.executable===false && m.owner_workspace===true &&
     value.execution_created===false && value.approval_created===false && value.measurement_ready===false);
   return value;
+}
+export function confirmSavedBlueprint(value,owner) {
+  const b=value?.blueprint, m=value?.decisioncore_advisory?.metadata;
+  requireEvidence(nonempty(b?.process_key) && nonempty(b?.goal) && nonempty(m?.opportunity_id) &&
+    /^bp_[a-f0-9]{20}$/.test(b?.blueprint_id||"") && [true,false,null].includes(value?.decision_recorded));
+  return confirmBlueprint(value,owner,{process_key:b.process_key,opportunity_id:m.opportunity_id},{owner_goal:b.goal});
 }
 export function confirmDecision(value,owner,plan) {
   requireEvidence(scope(value,owner) && value.process_blueprint_id===plan?.blueprint?.blueprint_id &&

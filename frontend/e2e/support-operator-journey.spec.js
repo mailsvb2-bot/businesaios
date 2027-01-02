@@ -13,6 +13,7 @@ test("support console rejects owner credentials and processes bounded cases with
   const observed = [];
   let diagnosticGrant = false;
   let diagnosticViews = 0;
+  let resolvedReceipt = null;
   let expiry = Date.now() + 60_000;
   await page.route("**/api/platform-support/**", async (route) => {
     const req = route.request();
@@ -89,6 +90,7 @@ test("support console rejects owner credentials and processes bounded cases with
       const action = path.split("/").pop();
       const body = req.postDataJSON();
       observed.push({ action, ...body });
+      if(action === "resolve" && resolvedReceipt && body.expected_revision === resolvedReceipt.expected_revision && body.idempotency_key === resolvedReceipt.idempotency_key) return respond(200,item);
       if (body.expected_revision !== item.revision) {
         return respond(409, { detail: "support_case_revision_conflict" });
       }
@@ -101,6 +103,7 @@ test("support console rejects owner credentials and processes bounded cases with
         return respond(409, { detail: "support_case_not_claimed_by_operator" });
       }
       item.revision += 1;
+      if(action==="resolve"){resolvedReceipt={...body};return route.abort();}
       return respond(200, item);
     }
     return respond(404, { detail: "not_found" });
@@ -159,6 +162,14 @@ test("support console rejects owner credentials and processes bounded cases with
   await expect(page.getByRole("button", { name: "Просмотреть ограниченную диагностику" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Закрыть обращение" })).toBeVisible();
   await page.getByRole("button", { name: "Закрыть обращение" }).click();
+  const recovery=page.getByRole("region",{name:"Сверка исходного действия оператора"});
+  await expect(recovery).toBeVisible();
+  await expect(page.getByRole("alert")).toContainText("Статус операции неизвестен");
+  await page.getByRole("button", { name: "Обновить очередь" }).click();
+  await expect(page.getByText("В очереди нет открытых обращений.")).toBeVisible();
+  await expect(recovery).toBeVisible();
+  await recovery.getByRole("button",{name:"Повторить исходное действие"}).click();
+  await expect(recovery).toHaveCount(0);
   await expect(page.getByText("В очереди нет открытых обращений.")).toBeVisible();
   await expect(page.getByText("Messages are not delivered")).toHaveCount(0);
   const lookup = page.getByLabel("Номер обращения");
@@ -181,8 +192,9 @@ test("support console rejects owner credentials and processes bounded cases with
   await expect(page.getByRole("region", { name: "Результат поиска истории" })).toContainText("Imported support case");
   await expect(page.getByText(/Возвращено в очередь при переносе ·/)).toBeVisible();
   await expect(page.getByText(/Из истории ClientPlatform/)).toHaveCount(2);
-  expect(observed.map((row) => row.action)).toEqual(["claim", "resolve"]);
-  expect(observed.map((row) => row.expected_revision)).toEqual([1, 2]);
+  expect(observed.map((row) => row.action)).toEqual(["claim", "resolve", "resolve"]);
+  expect(observed.map((row) => row.expected_revision)).toEqual([1, 2, 2]);
+  expect(observed[2]).toEqual(observed[1]);
   expect(observed.every((row) => String(row.idempotency_key).startsWith("support-op-"))).toBe(true);
   const containsSecret = await page.evaluate(() => {
     const text = [...[localStorage, sessionStorage]].flatMap((store) =>

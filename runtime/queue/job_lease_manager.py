@@ -55,21 +55,17 @@ class JobLeaseManager:
         lease_seconds: int | None = None,
         now: datetime | None = None,
     ) -> JobRecord | None:
-        current = self._store.get(tenant_id=tenant_id, job_id=job_id)
-        if current is None:
-            return None
-        effective_owner = self._resolve_owner(owner_id)
-        effective_lease_seconds = (
-            max(1, int(lease_seconds))
-            if lease_seconds is not None
-            else self._visibility_timeout.lease_seconds_for(current)
-        )
+        if lease_seconds is None:
+            current = self._store.get(tenant_id=tenant_id, job_id=job_id)
+            if current is None:
+                return None
+            lease_seconds = self._visibility_timeout.lease_seconds_for(current)
         return self._store.claim(
             tenant_id=tenant_id,
             job_id=job_id,
-            owner_id=effective_owner,
-            lease_seconds=effective_lease_seconds,
-            now=normalize_now(now),
+            owner_id=self._resolve_owner(owner_id),
+            lease_seconds=max(1, int(lease_seconds)),
+            now=now,
         )
 
     def claim_due_job(
@@ -93,7 +89,7 @@ class JobLeaseManager:
             tenant_id=tenant_id,
             job_id=due_jobs[0].job_id,
             owner_id=owner_id,
-            now=moment,
+            now=now,
         )
 
     def heartbeat(
@@ -122,7 +118,7 @@ class JobLeaseManager:
             owner_id=effective_owner,
             lease_seconds=effective_lease_seconds,
             fencing_token=(fencing_token if fencing_token is not None else (current.lease.fencing_token if current.lease is not None else None)),
-            now=moment,
+            now=now,
         )
         if renewed is None:
             return None

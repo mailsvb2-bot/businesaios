@@ -83,6 +83,10 @@ def tenant_if_present(*, principal, request_context, tenant_guard, body):
     return None
 
 
+def owner_idempotency_key(request: Request) -> str:
+    return str(request.headers.get("x-idempotency-key") or request.headers.get("idempotency-key") or "").strip()
+
+
 async def json_body(request: Request) -> dict[str, Any]:
     if request.headers.get('content-type', '').split(';')[0].strip().lower() != 'application/json':
         return {}

@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request, status
 from starlette.concurrency import run_in_threadpool
 
-from adapters.api.fastapi.router_support import business_owner_scope, json_body
+from adapters.api.fastapi.router_support import business_owner_scope, json_body, owner_idempotency_key
 from application.business_discovery.ingress import OwnerBusinessAssertion
 from application.business_discovery.workspace import BusinessDiscoveryWorkspace, PublicMarketReadConflict
 
@@ -52,18 +52,10 @@ _ALLOWED_ASSERTION_KEYS = frozenset(
 )
 
 
-def _idempotency_key(request: Request) -> str:
-    return str(
-        request.headers.get("x-idempotency-key")
-        or request.headers.get("idempotency-key")
-        or ""
-    ).strip()
-
-
 def _validated_mutation_key(request, body, allowed, unknown_detail):
     if set(body).difference(allowed):
         raise HTTPException(status_code=422, detail=unknown_detail)
-    key = _idempotency_key(request)
+    key = owner_idempotency_key(request)
     if not key:
         raise HTTPException(status_code=422, detail="idempotency_key_required")
     return key
@@ -168,7 +160,7 @@ def register_business_workspace_discovery_routes(
             raise HTTPException(status_code=422, detail="explicit_public_query_required")
         try:
             return await run_in_threadpool(workspace.read_public_market, tenant_id=tenant_id, business_id=business_id,
-                query=body["query"], idempotency_key=_idempotency_key(request), **({"provider": body["provider"]} if "provider" in body else {}))
+                query=body["query"], idempotency_key=owner_idempotency_key(request), **({"provider": body["provider"]} if "provider" in body else {}))
         except PublicMarketReadConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:

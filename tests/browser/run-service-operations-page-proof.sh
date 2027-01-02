@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Real signed SQLite API + actual owner component in isolated loopback Chromium.
+# Real signed SQLite or isolated PostgreSQL API + owner component in loopback Chromium.
 # Run with PROOF_CHROMIUM and PROOF_PYTHON; width 1=desktop, 0=phone.
 # All data is synthetic; no production login or provider calls.
 set -euo pipefail
@@ -23,7 +23,11 @@ with socket.socket() as sock:
 PY
 )
 # Do not inherit credentials, remote provider settings or production database.
-env -i PATH="$PATH" LANG=C.UTF-8 HOME="$R/data/home" XDG_CONFIG_HOME="$R/data/xdg" APP_ENV=dev STORAGE_BACKEND=sqlite \
+backend=(STORAGE_BACKEND=sqlite)
+if [[ -n "${PROOF_POSTGRES_DSN:-}" ]]; then
+ backend=(STORAGE_BACKEND=postgres "POSTGRES_DSN=$PROOF_POSTGRES_DSN" BUSINESAIOS_ENABLE_POSTGRES_EVENT_STORE=1)
+fi
+env -i PATH="$PATH" LANG=C.UTF-8 HOME="$R/data/home" XDG_CONFIG_HOME="$R/data/xdg" APP_ENV=dev "${backend[@]}" \
  DATA_DIR="$R/data" BUSINESAIOS_DATA_DIR="$R/data" BUSINESAIOS_HOME="$R/data/home" RUNTIME_DIR="$R/data/runtime" TENANT_ID=parent-tenant ENV=dev RUN_MODE=demo \
  BUSINESAIOS_KEY_PROVIDER_MASTER_KEY_PATH="$R/data/master.key" API_CONTROL_PLANE_API_KEY_PEPPER=booking-proof-pepper BUSINESAIOS_API_IDEMPOTENCY_PATH="$R/data/api-idem.db" \
  BUSINESAIOS_API_KEY_STORE_PATH="$R/data/keys.json" BUSINESAIOS_TENANT_REGISTRY_PATH="$R/data/tenants.json" BAI_BOOKINGS_BUSINESS_SCOPE_REQUIRED=1 BAI_BUSINESS_ROLE_BINDINGS_ENABLED=1 BAI_BUSINESS_TIMEZONE_CANONICAL_ENABLED=1 \

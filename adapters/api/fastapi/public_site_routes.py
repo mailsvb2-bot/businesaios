@@ -258,14 +258,14 @@ def register_public_site_routes(*, router, enforce_public_security, auth_bundle=
         required_scope='provider_control_plane', )
         try:
             settings = service.read_business_settings(tenant_id=tenant_id, business_id=business_id)
+            if _tz_canonical(organization_registry, workspace_event_store):
+                settings = {**settings, **_canonical_timezone(organization_registry, workspace_event_store, service,
+                                                              tenant_id=tenant_id, business_id=business_id)}
             if canonical_organization_name_enabled():
                 if organization_registry is None:
                     raise HTTPException(status_code=503, detail="organization_owner_unavailable")
                 settings = _canonical_name_read(organization_registry, tenant_id=tenant_id,
                                                 business_id=business_id, settings=settings)
-            if _tz_canonical(organization_registry, workspace_event_store):
-                settings = {**settings, **_canonical_timezone(organization_registry, workspace_event_store, service,
-                                                              tenant_id=tenant_id, business_id=business_id)}
         except KeyError as exc:
             raise HTTPException(status_code=404, detail='business_settings_not_found') from exc
         if unified_settings_enabled():
@@ -356,13 +356,11 @@ def register_public_site_routes(*, router, enforce_public_security, auth_bundle=
                     activity_description=body["activity_description"], timezone_name=intake_tz,
                     expected_revision=body["expected_revision"], idempotency_key=key, actor_id=actor,
                 )
-                updated = _canonical_name_write(
+                _canonical_name_write(
                     organization_registry, tenant_id=tenant_id, business_id=business_id,
                     original_name=str(original["business_name"] or "").strip(), requested_name=new_name,
                     key=key, actor=actor,
                 )
-                saved = {**saved, "business_name": updated.name, "name_source": "application.organization.registry",
-                         "organization_updated_at_ms": updated.updated_at_ms}
             else:
                 saved = service.update_business_settings(
                     tenant_id=tenant_id, business_id=business_id,
@@ -377,6 +375,8 @@ def register_public_site_routes(*, router, enforce_public_security, auth_bundle=
                                       idempotency_key=f"web-settings-tz:{key}", event_metadata={"actor_id": actor})
                 saved = {**saved, **_canonical_timezone(organization_registry, workspace_event_store, service,
                                                         tenant_id=tenant_id, business_id=business_id)}
+            if canonical:
+                saved = _canonical_name_read(organization_registry, tenant_id=tenant_id, business_id=business_id, settings=saved)
             return saved
         except KeyError as exc:
             raise HTTPException(status_code=404, detail='business_settings_not_found') from exc

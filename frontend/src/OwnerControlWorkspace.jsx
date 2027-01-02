@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { responseMatchesOwnerScope } from "./initialOwnerReads.js";
 import { DeferredOwnerDisclosure } from "./DeferredWorkspacePanel.jsx";
-import {validateLearningCatalog,validateLearningReview} from "./learningReviewEvidence.js";
+import {validateLearningCatalog,validateLearningReview,conversionOutcome} from "./learningReviewEvidence.js";
 
 const OwnerControlScope = createContext(null);
 
@@ -196,14 +196,14 @@ function AiBudgetSection({ baseApi, headers, getJson, initialGetJson }) {
         <button type="button" className="ghost" onClick={reload}>Обновить</button></div>
       {error ? <p role="alert" className="error-box inline-error">{error}</p> : !view ? <p role="status">Проверяем доступ и загружаем данные…</p> : null}
       {view ? (<>
-        {view.available === false ? <p role="alert" className="error-box inline-error">Часть данных о расходах недоступна — новые запросы к ИИ в этом случае блокируются.</p> : null}
-        <table><thead><tr><th>Период</th><th>Израсходовано</th><th>Лимит компании</th><th>Лимит на сотрудника</th><th>Осталось</th></tr></thead>
+        {view.available === false ? <p role="alert" className="error-box inline-error">Часть данных о расходах недоступна. Остаток не подтверждён для периодов с неполными данными.</p> : null}
+        <table><thead><tr><th>Период</th><th>Израсходовано</th><th>В резерве</th><th>Лимит компании</th><th>Лимит на сотрудника</th><th>Осталось</th></tr></thead>
           <tbody>{(view.periods || []).map((p) => (
-            <tr key={p.period}><td>{PERIOD_TITLE[p.period] || p.period}</td><td>{fmt(p.spent_tokens)}{p.used_pct != null ? ` (${p.used_pct}%)` : ""}</td>
-              <td>{fmt(p.tenant_cap)}</td><td>{fmt(p.user_cap)}</td><td>{fmt(p.remaining_tokens)}</td></tr>))}
+            <tr key={p.period}><td>{PERIOD_TITLE[p.period] || p.period}</td><td>{fmt(p.spent_tokens)}</td><td>{fmt(p.reserved_tokens)}</td>
+              <td>{fmt(p.tenant_cap)}</td><td>{fmt(p.user_cap)}</td><td>{fmt(p.remaining_tokens)}{p.used_pct != null ? ` (${p.used_pct}% лимита занято)` : ""}</td></tr>))}
           </tbody></table>
         {(view.periods || []).length < 2 ? <p className="muted-text">Недельный и месячный лимиты не настроены.</p> : null}
-        <p className="muted-text">Единица — токены, лимит общий для компании. В резерве (запросы в работе): {fmt(view.reserved_tokens)}. Вызовов сегодня: {fmt(view.calls_today)}.</p>
+        <p className="muted-text">Единица — токены, лимит общий для компании. В резерве сегодня (запросы в работе): {fmt(view.reserved_tokens)}. Вызовов сегодня: {fmt(view.calls_today)}.</p>
         <ul>{Object.entries(view.errors_today || {}).map(([k, v]) => <li key={k}>{LLM_ERROR_TITLE[k] || k}: {v}</li>)}</ul>
         {(view.recent_errors || []).length ? (
           <table><thead><tr><th>Когда</th><th>Что</th><th>Провайдер</th><th>Причина</th></tr></thead>
@@ -317,6 +317,8 @@ function LearningReviewSection({ baseApi, headers, getJson }) {
     return()=>{++generation.current;inflight.current=false;};
   },[active,headers,tenantId,businessId,catalog]);
   const visibleReview=active&&records&&review?.catalog===catalog&&review?.auth===headers&&review?.subject.experiment_id===experimentId&&review?.subject.metric_key===metricKey?review.value:null;
+  const outcome=conversionOutcome(visibleReview);
+  const formatPct=value=>(value*100).toLocaleString("ru-RU",{maximumFractionDigits:2});
   const submit = async (event, recheck = false) => {
     event.preventDefault();
     if (!active||!activeNow.current||inflight.current||!selected||!selected.metrics.includes(metricKey)) return;
@@ -356,13 +358,17 @@ function LearningReviewSection({ baseApi, headers, getJson }) {
     {error&&active&&<p role="alert">{error}</p>}
     {visibleReview&&<div role="status">
       <strong>{visibleReview.status==="review_candidate"?"Кандидат на рассмотрение":visibleReview.status==="hold"?"Изменение не рекомендовано":visibleReview.status==="stale_evidence"?"Доказательство устарело":"Недостаточно доказательств"}</strong>
-      {visibleReview.result_id&&<dl>
+      {visibleReview.result_id&&outcome&&<dl>
         <dt>Эксперимент</dt><dd>{visibleReview.experiment_id}</dd><dt>Метрика</dt><dd>{visibleReview.metric_key}</dd>
         <dt>Доказательство</dt><dd>{visibleReview.result_id}</dd>
-        <dt>Выборка (контроль / эксперимент)</dt><dd>{visibleReview.control_exposures} / {visibleReview.treatment_exposures}</dd>
-        <dt>Uplift</dt><dd>{visibleReview.uplift}</dd><dt>p-value</dt><dd>{visibleReview.p_value}</dd>
+        <dt>Конверсии контрольной группы</dt><dd>{visibleReview.control_conversions} из {visibleReview.control_exposures} ({formatPct(outcome.control)}%)</dd>
+        <dt>Конверсии экспериментальной группы</dt><dd>{visibleReview.treatment_conversions} из {visibleReview.treatment_exposures} ({formatPct(outcome.treatment)}%)</dd>
+        <dt>Абсолютное изменение</dt><dd>{formatPct(outcome.absolute)} п.п.</dd>
+        <dt>Относительное изменение</dt><dd>{outcome.relative===null?"Относительное изменение не определено: исходная частота равна нулю.":`${formatPct(outcome.relative)}%`}</dd>
+        <dt>Оценка алгоритма (uplift)</dt><dd>{visibleReview.uplift}{outcome.relative===null?" — при нулевой исходной частоте это не относительный прирост.":""}</dd><dt>p-value</dt><dd>{visibleReview.p_value}</dd>
         <dt>Риск</dt><dd>{visibleReview.risk_level}</dd><dt>Рекомендация эксперимента (не разрешение)</dt><dd>{visibleReview.rollout_decision}</dd>
       </dl>}
+      {outcome&&<p>Показаны агрегаты сохранённого эксперимента. Это не подтверждённые PSP продажи, не доказанная рекламная атрибуция и не разрешение на передачу конверсий.</p>}
       <p>{visibleReview.reason||(visibleReview.reasons||[]).join("; ")}</p>
       {visibleReview.evidence_fingerprint&&<button type="button" className="ghost" disabled={busy} onClick={event=>submit(event,true)}>Повторно проверить доказательство</button>}
       <p>Развёртывание не авторизовано. Глобальные политики требуют полномочий платформы, а не отдельного бизнеса.</p>

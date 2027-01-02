@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {candidatePayload,publicLink,terms,validTerms,validatePartnerRanking,validatePartnerProposal} from "../src/partnerOpportunityReview.js";
+import {candidatePayload,publicLink,terms,validTerms,validatePartnerRanking,validatePartnerProposal,partnerPreparationRetryable} from "../src/partnerOpportunityReview.js";
 const a=candidatePayload({partner_id:"a",name:"A",topics:"service, service",followers:"8000",source_url:"https://example.test/a",contact_value:"https://example.test/contact",competitor:false});
 const b={...a,partner_id:"b",competitor:true};
 const scope={tenant_id:"t",business_id:"b",advisory_only:true,outbound_sent:false};
@@ -14,4 +14,6 @@ for(const patch of [{tenant_id:"foreign"},{business_id:"foreign"},{advisory_only
 const proposal={...scope,proposal:{partner_id:"a",business_id:"b",requires_human_approval:true,outreach_draft:"draft",joint_content_draft:"content"}};
 assert.equal(validatePartnerProposal(proposal,"t","b","a"),proposal.proposal);
 for(const patch of [{tenant_id:"foreign"},{outbound_sent:true},{proposal:{...proposal.proposal,partner_id:"foreign"}},{proposal:{...proposal.proposal,requires_human_approval:false}}])assert.equal(validatePartnerProposal({...proposal,...patch},"t","b","a"),null);
-console.log("PARTNER_OPPORTUNITY_REVIEW_CONTRACT_OK cases=26");
+for(const status of [undefined,0,408,429,500,503,599])assert.equal(partnerPreparationRetryable({httpStatus:status}),true);
+for(const status of [null,200,302,400,401,403,404,409,422,600,"503"])assert.equal(partnerPreparationRetryable({httpStatus:status}),false);
+console.log("PARTNER_OPPORTUNITY_REVIEW_CONTRACT_OK cases=44");

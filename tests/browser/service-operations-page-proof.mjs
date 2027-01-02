@@ -39,6 +39,34 @@ try{
  const retry=panel.getByRole("button",{name:"Повторить исходную команду"});await retry.waitFor();await offers.getByText("Страница 1 из 2; всего 54.").waitFor();
  assert.deepEqual(await counts(),{"business-a":54,foreign:0});await retry.click();await panel.getByText("Изменение свободного времени подтверждено и сверено с расписанием.").waitFor();
  assert.equal(attempts.length,2);assert.deepEqual(attempts[0],attempts[1]);assert.equal(readback,1);assert.deepEqual(await counts(),{"business-a":54,foreign:0});
+ // The server accepted a second command, but the explicit readback and
+ // ordinary list fail. Recover from the known receipt using only the signed
+ // exact GET, even while the list is unavailable. Never replay that POST.
+ await offers.getByText("Страница 1 из 2; всего 54.").waitFor();
+ await panel.getByRole("combobox",{name:"Предложение",exact:true}).selectOption("offer-00");
+ await panel.getByLabel("Начало свободного времени").fill(new Date(Date.now()+23*86400000).toISOString().slice(0,16));
+ await panel.getByLabel("Длительность свободного времени (минут)").fill("60");
+ let exactDown=true,listDown=true,wrongScope=true;
+ await page.route("**/business-workspace/commercial/services*",async route=>{
+  const url=new URL(route.request().url());
+  if(url.searchParams.has("slot_id")){
+   if(exactDown){exactDown=false;return route.fulfill({status:503,body:"readback unavailable"});}
+   if(wrongScope){wrongScope=false;const actual=await route.fetch();const body=await actual.json();return route.fulfill({response:actual,json:{...body,business_id:"foreign"}});}
+   return route.continue();
+  }
+  if(listDown)return route.fulfill({status:503,body:"list unavailable"});
+  return route.continue();
+ });
+ await panel.getByRole("button",{name:"Открыть свободное время"}).click();
+ const exactRetry=panel.getByRole("button",{name:"Сверить подтверждённую команду"});
+ await exactRetry.waitFor();await panel.getByText(/Данные предложений и записей недоступны/).waitFor();
+ assert.equal(await panel.getByRole("button",{name:"Повторить исходную команду"}).count(),0);
+ assert.equal(attempts.length,3);assert.equal(readback,2);assert.deepEqual(await counts(),{"business-a":55,foreign:0});
+ await exactRetry.click();await panel.getByText(/Актуальное расписание ещё не сверено/).waitFor();
+ assert.equal(attempts.length,3);assert.equal(readback,3);assert.equal(await exactRetry.isEnabled(),true);
+ listDown=false;await exactRetry.click();await panel.getByText("Изменение свободного времени подтверждено и сверено с расписанием.").waitFor();
+ assert.equal(attempts.length,3);assert.equal(readback,4);assert.deepEqual(await counts(),{"business-a":55,foreign:0});
+ console.log("SERVICE_OPERATIONS_KNOWN_RECEIPT_GET_ONLY_OK");
  await page.getByRole("button",{name:"Другой бизнес",exact:true}).click();await offers.getByText("Страница 1 из 1; всего 0.").waitFor();assert.equal(await retry.count(),0);assert.equal((await readers()).initial,2,"new owner may bootstrap once; prior owner never bootstraps again");
  const foreign=await get("?slot_id=slot-51",config.foreign);assert.equal(foreign.slot_readback,null);assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1));
  console.log("SERVICE_OPERATIONS_SIGNED_BROWSER_OK",process.env.PROOF_DESKTOP==="1"?"desktop":"mobile",JSON.stringify(await counts()));

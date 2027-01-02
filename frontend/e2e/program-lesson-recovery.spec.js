@@ -56,11 +56,11 @@ test("owner recovers an existing lesson approval without browser-local IDs or a 
     }};
     return reply(route,{records:queueMode==="ambiguous"?[row,{...row,approval_id:"second-ambiguous-approval"}]:[row],resume_candidates:[]});
   });
-  await page.route("**/api/business-workspace/customers**", route => reply(route, { customers: [{
+  await page.route("**/api/business-workspace/customers**", async route => { const owner = await ownerReady; return reply(route, { tenant_id: owner.tenant_id, business_id: owner.business_id, timeline: { available: true, entries: [] }, customers: [{
     customer_id: enrollment.customer_id, display_name: "Тестовый ученик", status: "active",
     identities: [{ channel: "telegram", status: "active", external_subject: "1001" },
       { channel: "vk", status: "active", external_subject: "1002" }, ...secondChannel === "telegram" ? [] : [{ channel: secondChannel, status: "active", external_subject: "1003" }]]
-  }] }));
+  }] }); });
   let draftMode = "initial", programMode = "normal";
   let releaseInitialDrafts, observeInitialDrafts, releaseProgramRead, observeProgramRead;
   const initialDraftsBlocked = new Promise(resolve => { releaseInitialDrafts = resolve; });

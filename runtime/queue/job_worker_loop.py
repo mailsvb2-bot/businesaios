@@ -71,7 +71,6 @@ class JobWorkerLoop:
                 report = self._worker.tick(
                     tenant_id=self._tenant_id,
                     queue_name=self._queue_name,
-                    now=normalize_now(),
                 )
                 ticks += 1
                 consecutive_crashes = 0

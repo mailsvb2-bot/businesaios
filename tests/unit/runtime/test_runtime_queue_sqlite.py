@@ -192,3 +192,37 @@ def test_sqlite_queue_connections_use_full_synchronous_durability(tmp_path) -> N
 
     assert row is not None
     assert int(row[0]) == 2
+
+
+def test_live_claim_clock_starts_after_writer_contention(tmp_path, monkeypatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from contextlib import contextmanager
+    from threading import Event
+    from time import sleep
+
+    store = SqliteJobStore(tmp_path / "jobs.sqlite3")
+    store.put(_request().to_record(now=utc_now()))
+    entered = Event()
+    tx = store._tx
+
+    @contextmanager
+    def waiting_tx():
+        entered.set()
+        with tx() as db:
+            yield db
+
+    monkeypatch.setattr(store, "_tx", waiting_tx)
+    with ThreadPoolExecutor(max_workers=1) as pool, sqlite3.connect(tmp_path / "jobs.sqlite3") as blocker:
+        blocker.execute("BEGIN IMMEDIATE")
+        claimed = pool.submit(store.claim, tenant_id="tenant-1", job_id="job-1", owner_id="worker", lease_seconds=1)
+        try:
+            assert entered.wait(2)
+            sleep(1.1)
+            released_at = utc_now()
+        finally:
+            blocker.rollback()
+        result = claimed.result(timeout=5)
+        assert result is not None and result.lease is not None
+        assert result.lease.claimed_at >= released_at
+        assert result.lease.is_live()
+    store.close()

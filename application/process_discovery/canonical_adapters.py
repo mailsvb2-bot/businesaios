@@ -289,15 +289,19 @@ class CanonicalBlueprintLedger(BlueprintLedger):
             return
         self.event_store.append(tenant_id=blueprint.tenant_id, user_id=None, event_type=PROCESS_BLUEPRINT_EVENT, payload=new_payload)
 
-    def get(self, *, tenant_id: str, business_id: str, blueprint_id: str) -> tuple[AgentBlueprint, ProcessBaseline] | None:
-        rows = self.event_store.latest_events(tenant_id=tenant_id, event_type=PROCESS_BLUEPRINT_EVENT, limit=2000)
-        for row in rows:
+    def history(self, *, tenant_id: str, business_id: str, blueprint_id: str | None = None) -> Sequence[tuple[AgentBlueprint, ProcessBaseline]]:
+        records = {}
+        for row in self.event_store.iter_events(tenant_id=tenant_id, event_type=PROCESS_BLUEPRINT_EVENT, limit=None):
             payload = dict(row.get("payload") or {})
             bp = dict(payload.get("blueprint") or {})
-            if str(payload.get("business_id") or "") != business_id or str(bp.get("blueprint_id") or "") != blueprint_id:
+            if str(payload.get("business_id") or "") != business_id or (blueprint_id is not None and bp.get("blueprint_id") != blueprint_id):
                 continue
-            return _blueprint_from_payload(bp), _baseline_from_payload(dict(payload.get("baseline") or {}))
-        return None
+            blueprint = _blueprint_from_payload(bp)
+            records[blueprint.blueprint_id] = (blueprint, _baseline_from_payload(dict(payload.get("baseline") or {})))
+        return tuple(reversed(records.values()))
+
+    def get(self, *, tenant_id: str, business_id: str, blueprint_id: str) -> tuple[AgentBlueprint, ProcessBaseline] | None:
+        return next(iter(self.history(tenant_id=tenant_id, business_id=business_id, blueprint_id=blueprint_id)), None)
 
 
 ProviderHistoryReader = Callable[..., Sequence[Mapping[str, Any]]]
@@ -325,17 +329,23 @@ class CanonicalProcessMeasurementSource(TrustedMeasurementSource):
         self.event_store.append(tenant_id=tenant_id, user_id=None, event_type=PROCESS_DECISION_BINDING_EVENT, payload=payload)
         return payload
 
-    def _bindings(self, *, tenant_id: str, business_id: str, blueprint_id: str) -> list[dict[str, Any]]:
-        rows = self.event_store.latest_events(tenant_id=tenant_id, event_type=PROCESS_DECISION_BINDING_EVENT, limit=1000)
+    def _bindings(self, *, tenant_id: str, business_id: str, blueprint_id: str | None = None) -> list[dict[str, Any]]:
+        rows = reversed(list(self.event_store.iter_events(tenant_id=tenant_id, event_type=PROCESS_DECISION_BINDING_EVENT, limit=None)))
         out = []
         for row in rows:
             payload = dict(row.get("payload") or {})
-            if str(payload.get("business_id") or "") == business_id and str(payload.get("blueprint_id") or "") == blueprint_id:
+            if str(payload.get("business_id") or "") == business_id and (blueprint_id is None or str(payload.get("blueprint_id") or "") == blueprint_id):
                 out.append({"event_id": str(row.get("event_id") or ""), "ts_iso": str(row.get("ts_iso") or ""), **payload})
         return out
 
+    def bound_blueprints(self, *, tenant_id: str, business_id: str) -> set[tuple[str, str]]:
+        return {(row["blueprint_id"], row["baseline_fingerprint"]) for row in self._bindings(tenant_id=tenant_id, business_id=business_id)
+                if row.get("run_id") and row.get("blueprint_id") and row.get("baseline_fingerprint")}
+
     def load_intervention_proof(self, *, tenant_id: str, business_id: str, blueprint: AgentBlueprint) -> InterventionProof | None:
         for binding in self._bindings(tenant_id=tenant_id, business_id=business_id, blueprint_id=blueprint.blueprint_id):
+            if binding.get("baseline_fingerprint") != blueprint.baseline_fingerprint:
+                continue
             for step in binding.get("steps") or []:
                 if bool(step.get("executed")) and bool(step.get("verified")):
                     return InterventionProof(

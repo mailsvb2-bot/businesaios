@@ -55,6 +55,13 @@ def test_baseline_ci_build_release_gate_sees_matrix() -> None:
         assert "regression-impact" in _gate_steps(gate)
     release_steps = _gate_steps("release")
     assert release_steps.index("regression-impact") < release_steps.index("build-artifact")
+    # Reuse the exact independent scenario/source/provisioning lock in the
+    # early regression-impact gate, before expensive full and coverage suites.
+    from tests.unit.scripts.ci.test_browser_e2e_contract import (
+        test_browser_contract_plans_provisioning_and_security_are_locked,
+    )
+
+    test_browser_contract_plans_provisioning_and_security_are_locked()
 
 
 def test_baseline_public_surface_contract_has_import_scenario() -> None:
