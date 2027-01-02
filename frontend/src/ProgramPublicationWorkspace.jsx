@@ -481,6 +481,9 @@ function ScopedProgramPublicationWorkspace({ apiBase, apiKey, tenantId, business
   const [accessMode, setAccessMode] = useState("free");
   const [lessons, setLessons] = useState([newLesson()]);
   const [busy, setBusy] = useState("");
+  const [unresolved, setUnresolved] = useState(null);
+  const editorLocked = Boolean(busy || unresolved);
+  const mutationUncertain = reason => ![400,401,403,404,409,422].includes(Number(reason?.httpStatus));
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const pending = useRef(null);
@@ -534,6 +537,7 @@ function ScopedProgramPublicationWorkspace({ apiBase, apiKey, tenantId, business
         setLessons([newLesson()]);
         pending.current = null;
         draftPending.current = null;
+        setUnresolved(null);
         setNotice("");
         return;
       }
@@ -561,6 +565,7 @@ function ScopedProgramPublicationWorkspace({ apiBase, apiKey, tenantId, business
   }, [url, draftUrl, apiKey, getJson, initialGetJson, tenantId, businessId]);
 
   const changeLesson = (index, field, value) => {
+    if (editorLocked) return;
     pending.current = null;
     draftPending.current = null;
     setLessons((current) => current.map((item, position) => (
@@ -569,6 +574,7 @@ function ScopedProgramPublicationWorkspace({ apiBase, apiKey, tenantId, business
   };
 
   const changeMaterial = (lessonIndex, materialIndex, field, value) => {
+    if (editorLocked) return;
     pending.current = null;
     draftPending.current = null;
     const newRow = field === "add" ? newMaterial() : null;
@@ -609,7 +615,7 @@ function ScopedProgramPublicationWorkspace({ apiBase, apiKey, tenantId, business
 
   const publish = async (event) => {
     event.preventDefault();
-    if (busy || catalogDenied.current) return;
+    if (busy || catalogDenied.current || unresolved && unresolved.kind !== "publish") return;
     if (!apiKey || !title.trim() || lessons.some((item) => (
       !item.title.trim() || !item.content_ref.trim()
     ))) {
@@ -652,6 +658,7 @@ function ScopedProgramPublicationWorkspace({ apiBase, apiKey, tenantId, business
       if (editingDraft) invalidateCatalog("drafts");
       pending.current = null;
       draftPending.current = null;
+      setUnresolved(null);
       setEditingDraft(null);
       setDrafts((existing) => existing.filter((item) => item.id !== published.id));
       setPrograms((existing) => [published, ...existing.filter((item) => item.id !== published.id)]);
@@ -663,6 +670,7 @@ function ScopedProgramPublicationWorkspace({ apiBase, apiKey, tenantId, business
       // catalog action; do not keep the editor locked or overwrite newer drafts
       // with a second, potentially stale read after successful publication.
     } catch (reason) {
+      if (catalogMounted.current && !catalogDenied.current && mutationUncertain(reason)) setUnresolved({kind:"publish"});
       setError("Публикация не подтверждена: " + (reason.message || "ошибка сети") +
         ". Повтор прежней операции использует тот же ключ.");
     } finally {
@@ -671,6 +679,7 @@ function ScopedProgramPublicationWorkspace({ apiBase, apiKey, tenantId, business
   };
 
   const clearEditor = () => {
+    setUnresolved(null);
     setEditingDraft(null);
     setTitle("");
     setAccessMode("free");
@@ -682,12 +691,12 @@ function ScopedProgramPublicationWorkspace({ apiBase, apiKey, tenantId, business
   };
 
   const resetEditor = () => {
-    if (busy) return;
+    if (editorLocked) return;
     clearEditor();
   };
 
   const continueDraft = (draft) => {
-    if (busy || !draft || draft.status !== "draft") return;
+    if (editorLocked || !draft || draft.status !== "draft") return;
     if (!LESSON_MATERIALS && draft.lessons.some((item) => item.materials?.length)) {
       setError("В этом черновике есть вложения. Включите редактор материалов, чтобы сохранить их при изменении уроков.");
       return;
@@ -708,7 +717,7 @@ function ScopedProgramPublicationWorkspace({ apiBase, apiKey, tenantId, business
   };
 
   const saveDraft = async () => {
-    if (!apiKey || busy || catalogDenied.current || !title.trim()) return;
+    if (!apiKey || busy || catalogDenied.current || unresolved && unresolved.kind !== "save-draft" || !title.trim()) return;
     const raw = lessons.map(lessonPayload);
     const selected = raw.filter((item) => item.title || item.content_ref || item.materials?.length);
     if (selected.some((item) => !item.title || !item.content_ref)) {
@@ -749,8 +758,10 @@ function ScopedProgramPublicationWorkspace({ apiBase, apiKey, tenantId, business
       setDrafts((existing) => [saved, ...existing.filter((item) => item.id !== saved.id)]);
       draftPending.current = null;
       pending.current = null;
+      setUnresolved(null);
       setNotice("Черновик сохранён в " + PUBLIC_BRAND + ". Его можно открыть позже. Номер: " + saved.id);
     } catch (reason) {
+      if (catalogMounted.current && !catalogDenied.current && mutationUncertain(reason)) setUnresolved({kind:"save-draft"});
       setError("Черновик не подтверждён: " + (reason.message || "ошибка сети") +
         ". При повторе используется тот же ключ операции.");
     } finally {
@@ -759,7 +770,8 @@ function ScopedProgramPublicationWorkspace({ apiBase, apiKey, tenantId, business
   };
 
   const archiveDraft = async (draft) => {
-    if (!apiKey || busy || catalogDenied.current || draft.status !== "draft") return;
+    if (!apiKey || busy || catalogDenied.current || draft.status !== "draft" ||
+        unresolved && (unresolved.kind !== "archive" || unresolved.draft.id !== draft.id || unresolved.draft.revision !== draft.revision)) return;
     const signature = "archive:" + draft.id + ":" + draft.revision;
     if (!draftPending.current || draftPending.current.signature !== signature) {
       draftPending.current = { signature, key: "program-draft-" + crypto.randomUUID() };
@@ -777,12 +789,14 @@ function ScopedProgramPublicationWorkspace({ apiBase, apiKey, tenantId, business
       }
       invalidateCatalog("drafts");
       draftPending.current = null;
+      setUnresolved(null);
       setDrafts((existing) => existing.filter((item) => item.id !== archived.id));
       // A server-acknowledged archive must close the editor even while this
       // request owns the busy flag; a user-initiated reset stays blocked.
       if (editingDraft?.id === archived.id) clearEditor();
       setNotice("Черновик архивирован. Опубликованные программы не затронуты.");
     } catch (reason) {
+      if (catalogMounted.current && !catalogDenied.current && mutationUncertain(reason)) setUnresolved({kind:"archive",draft});
       setError("Не удалось архивировать черновик: " + (reason.message || "ошибка сети"));
     } finally {
       setBusy("");
@@ -817,21 +831,28 @@ function ScopedProgramPublicationWorkspace({ apiBase, apiKey, tenantId, business
       <p className="muted-text">Не помещайте пароли, токены и персональные данные в ссылки или ссылки на материалы.</p>
       {error ? <p role="alert" className="error-box inline-error">{error}</p> : null}
       {notice ? <p role="status" aria-label="Результат работы с программой">{notice}</p> : null}
+      {unresolved ? <section className="recovery-box" aria-label="Неподтверждённая операция программы">
+        <p>Результат операции неизвестен. Сначала повторите ту же операцию; новые изменения заблокированы. Обновление каталога только читает данные.</p>
+        {unresolved.kind === "archive" ? <button type="button" className="ghost" disabled={Boolean(busy)||authorityDenied} onClick={()=>archiveDraft(unresolved.draft)}>Повторить архивирование</button> : null}
+        <button type="button" className="ghost" disabled={Boolean(busy)} onClick={()=>{
+          if(window.confirm("Операция могла уже завершиться. Отказ от повтора не отменяет её на сервере. Закрыть редактор и обновить каталог?")){clearEditor();void refresh();}
+        }}>Отказаться от повтора</button>
+      </section> : null}
       <div className="navigation-row">
-        <button type="button" className="ghost" disabled={Boolean(busy)} onClick={resetEditor}>Новая программа</button>
+        <button type="button" className="ghost" disabled={editorLocked} onClick={resetEditor}>Новая программа</button>
       </div>
       {editingDraft ? <p role="status">Редактируется черновик {editingDraft.id} · Версия: {editingDraft.revision}</p> : null}
       <form onSubmit={publish}>
         <label>Название программы
           <input type="text" maxLength={200} value={title}
-            disabled={Boolean(busy)}
-            onChange={(event) => { setTitle(event.target.value); pending.current = null; draftPending.current = null; }}
+            disabled={editorLocked}
+            onChange={(event) => { if(editorLocked)return;setTitle(event.target.value); pending.current = null; draftPending.current = null; }}
             placeholder="Например: Четыре шага к результату" />
         </label>
         <label>Режим доступа
           <select value={accessMode}
-            disabled={Boolean(busy) || Boolean(editingDraft)}
-            onChange={(event) => { setAccessMode(event.target.value); pending.current = null; }}>
+            disabled={editorLocked || Boolean(editingDraft)}
+            onChange={(event) => { if(editorLocked)return;setAccessMode(event.target.value); pending.current = null; }}>
             <option value="free">Бесплатная программа</option>
             <option value="paid">Платная программа — только подтверждённое право доступа</option>
           </select>
@@ -843,7 +864,7 @@ function ScopedProgramPublicationWorkspace({ apiBase, apiKey, tenantId, business
         ) : null}
         <h3>Уроки ({lessons.length} из 100)</h3>
         {lessons.map((item, index) => (
-          <fieldset key={item.editor_id} disabled={Boolean(busy)}>
+          <fieldset key={item.editor_id} disabled={editorLocked}>
             <legend>Урок {index + 1}</legend>
             <label>Название урока
               <input type="text" maxLength={200} value={item.title}
@@ -883,6 +904,7 @@ function ScopedProgramPublicationWorkspace({ apiBase, apiKey, tenantId, business
               {[-1, 1, 0].map((step) => <button key={step} type="button" className="ghost"
                 disabled={index + step < 0 || index + step >= lessons.length}
                 onClick={() => {
+                  if(editorLocked)return;
                   if (!step && !window.confirm("Удалить урок «" + (item.title || index + 1) + "» со всеми материалами?")) return;
                   pending.current = null;
                   draftPending.current = null;
@@ -897,7 +919,8 @@ function ScopedProgramPublicationWorkspace({ apiBase, apiKey, tenantId, business
           </fieldset>
         ))}
         {lessons.length < 100 ? (
-          <button type="button" className="ghost" disabled={Boolean(busy)} onClick={() => {
+          <button type="button" className="ghost" disabled={editorLocked} onClick={() => {
+            if(editorLocked)return;
             pending.current = null;
             draftPending.current = null;
             const lesson = newLesson();
@@ -905,11 +928,11 @@ function ScopedProgramPublicationWorkspace({ apiBase, apiKey, tenantId, business
           }}>Добавить урок</button>
         ) : null}
         <button type="button" className="ghost" onClick={saveDraft}
-          disabled={!apiKey || authorityDenied || Boolean(busy) || !title.trim()}>
+          disabled={!apiKey || authorityDenied || Boolean(busy) || Boolean(unresolved && unresolved.kind !== "save-draft") || !title.trim()}>
           {busy === "save-draft" ? "Сохраняем черновик…" : "Сохранить черновик"}
         </button>
         <button type="button" className="primary" onClick={publish}
-          disabled={!apiKey || authorityDenied || Boolean(busy) || !title.trim() ||
+          disabled={!apiKey || authorityDenied || Boolean(busy) || Boolean(unresolved && unresolved.kind !== "publish") || !title.trim() ||
             lessons.some((item) => !item.title.trim() || !item.content_ref.trim())}>
           {busy === "publish" ? "Сохраняем…" : editingDraft ? "Опубликовать черновик" : "Опубликовать программу"}
         </button>
@@ -924,9 +947,9 @@ function ScopedProgramPublicationWorkspace({ apiBase, apiKey, tenantId, business
             <strong>{draft.title}</strong>
             <p>Уроков: {draft.lessons.length} · Версия: {draft.revision} · {draft.access_mode === "paid" ? "Платная" : "Бесплатная"}</p>
             <div className="navigation-row">
-              <button type="button" className="ghost" disabled={Boolean(busy)}
+              <button type="button" className="ghost" disabled={editorLocked}
                 onClick={() => continueDraft(draft)}>Продолжить черновик</button>
-              <button type="button" className="ghost" disabled={Boolean(busy)}
+              <button type="button" className="ghost" disabled={editorLocked}
                 onClick={() => archiveDraft(draft)}>Архивировать черновик</button>
             </div>
           </li>
